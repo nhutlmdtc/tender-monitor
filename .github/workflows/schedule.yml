@@ -1,0 +1,65 @@
+name: Tender Monitor
+
+on:
+  schedule:
+    - cron: '0 1 * * *'   # 8h sáng VN (1h UTC)
+    - cron: '0 9 * * *'   # 16h chiều VN (9h UTC)
+  workflow_dispatch:
+
+concurrency:
+  group: tender-monitor
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+      
+      - name: 🐍 Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      
+      - name: 🌐 Install Chromium for Playwright
+        run: |
+          playwright install --with-deps chromium
+      
+      - name: 💾 Restore database cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tenders.db
+          key: tenders-db-${{ github.run_id }}
+          restore-keys: |
+            tenders-db-
+      
+      - name: 🔑 Setup credentials
+        env:
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          echo "$GOOGLE_CREDENTIALS" > credentials.json
+          python -c "import json; json.load(open('credentials.json'))"
+          echo "✅ Credentials file is valid"
+      
+      - name: 🔍 Run tender monitor
+        run: python tender_monitor.py
+      
+      - name: 💾 Save database cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: tenders.db
+          key: tenders-db-${{ github.run_id }}
+      
+      - name: 🧹 Cleanup credentials
+        if: always()
+        run: rm -f credentials.json
