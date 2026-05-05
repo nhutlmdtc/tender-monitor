@@ -1,0 +1,32 @@
+# SECRETS - KHÔNG BAO GIỜ ĐƯỢC UPLOAD
+credentials.json
+*.json.bak
+.env
+
+# Database (chứa lịch sử quét, không cần share)
+tenders.db
+*.db
+
+# Logs
+*.log
+log.txt
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+*.egg-info/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Playwright
+.playwright/

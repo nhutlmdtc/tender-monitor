@@ -1,0 +1,1162 @@
+"""
+TENDER MONITOR - Tự động quét gói thầu từ muasamcong.mpi.gov.vn
+Tương thích cả Windows (Edge) và Linux (Chromium - GitHub Actions)
+Đọc cấu hình từ config.yaml
+"""
+import os
+import sys
+import re
+import ssl
+import json
+import sqlite3
+import platform
+from datetime import datetime, timedelta
+from typing import Optional
+
+import requests
+import urllib3
+import yaml
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+# ============================================================
+# 🔧 LOAD CONFIG
+# ============================================================
+
+def load_config(config_path: str = "config.yaml") -> dict:
+    with open(config_path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+CONFIG = load_config()
+
+
+# ============================================================
+# 📚 BẢNG MÃ
+# ============================================================
+
+NOTIFY_TYPES = {
+    "TBMT": "es-notify-contractor",
+    "KQLCNT": "es-result-contractor",
+}
+
+BID_FORMS = {
+    "DTRR": "Đấu thầu rộng rãi",
+    "CHCT": "Chào hàng cạnh tranh",
+    "CDT": "Chỉ định thầu",
+    "DTHC": "Đấu thầu hạn chế",
+    "MSTT": "Mua sắm trực tiếp",
+    "TLCT": "Tự lựa chọn",
+}
+
+INVEST_FIELDS = {
+    "TV": "Tư vấn",
+    "HH": "Hàng hóa",
+    "XL": "Xây lắp",
+    "PTV": "Phi tư vấn",
+    "HHXL": "Hỗn hợp",
+}
+
+
+# ============================================================
+# 🔐 SSL ADAPTER (fix DH_KEY_TOO_SMALL của gov.vn)
+# ============================================================
+
+class LegacySSLAdapter(requests.adapters.HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        ctx = ssl.create_default_context()
+        ctx.set_ciphers("DEFAULT@SECLEVEL=1")
+        ctx.options |= 0x4
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        kwargs["ssl_context"] = ctx
+        return super().init_poolmanager(*args, **kwargs)
+
+
+# ============================================================
+# 🌐 SCRAPER
+# ============================================================
+
+BASE_URL = "https://muasamcong.mpi.gov.vn"
+SEARCH_PAGE = f"{BASE_URL}/web/guest/home-search"
+API_PATH = "/o/egp-portal-contractor-selection-v2/services/smart/search"
+
+DEFAULT_HEADERS = {
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+    "Content-Type": "application/json",
+    "Origin": BASE_URL,
+    "Referer": SEARCH_PAGE,
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"
+    ),
+}
+
+
+def is_linux() -> bool:
+    return platform.system() == "Linux"
+
+
+def is_github_actions() -> bool:
+    return os.getenv("GITHUB_ACTIONS") == "true"
+
+
+class TenderScraper:
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.mount("https://", LegacySSLAdapter())
+        self.session.headers.update(DEFAULT_HEADERS)
+        self.token = os.getenv("MANUAL_TOKEN", "")
+        if self.token:
+            print(f"🔑 Dùng MANUAL_TOKEN từ env")
+
+    def refresh_token(self) -> bool:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise ImportError(
+                "Cần cài playwright:\n"
+                "  pip install playwright\n"
+                "  playwright install chromium"
+            )
+
+        # Tự động chọn browser theo OS
+        # - Windows local: dùng Edge (đã cài sẵn)
+        # - Linux/GitHub Actions: dùng Chromium (Playwright tự cài)
+        if is_linux() or is_github_actions():
+            channel = None  # Dùng Chromium mặc định
+            headless = True
+            print("🐧 Linux mode - Chromium headless")
+        else:
+            channel = "msedge"
+            headless = False
+            print("🪟 Windows mode - Edge visible")
+
+        print("🔄 Đang lấy token mới (30-60 giây)...")
+
+        URLS = [
+            f"{BASE_URL}/web/guest/home-search",
+            f"{BASE_URL}/",
+            f"{BASE_URL}/web/guest",
+        ]
+
+        with sync_playwright() as p:
+            launch_args = {
+                "headless": headless,
+                "args": ["--disable-blink-features=AutomationControlled",
+                         "--no-sandbox",
+                         "--disable-dev-shm-usage"],
+            }
+            if channel:
+                launch_args["channel"] = channel
+
+            browser = p.chromium.launch(**launch_args)
+            ctx = browser.new_context(
+                user_agent=DEFAULT_HEADERS["User-Agent"],
+                viewport={"width": 1280, "height": 800},
+                locale="vi-VN",
+            )
+            page = ctx.new_page()
+            captured = {"token": None}
+
+            def on_req(req):
+                if "token=" in req.url:
+                    m = re.search(r'token=([A-Za-z0-9_\-]+)', req.url)
+                    if m and len(m.group(1)) > 100:
+                        if not captured["token"]:
+                            captured["token"] = m.group(1)
+                            print(f"  🎯 BẮT ĐƯỢC TOKEN!")
+
+            page.on("request", on_req)
+
+            for idx, url in enumerate(URLS):
+                if captured["token"]:
+                    break
+                print(f"  📂 [{idx+1}/{len(URLS)}] Thử: {url}")
+                try:
+                    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                except Exception as e:
+                    print(f"     ⚠️ {e}")
+                    continue
+                for _ in range(15):
+                    if captured["token"]:
+                        break
+                    page.wait_for_timeout(1000)
+
+            if not captured["token"]:
+                print("  🔄 Thử trigger search...")
+                for sel in [
+                    'button:has-text("Tìm kiếm")',
+                    'button[type="submit"]',
+                    '.btn-search',
+                    'button.ant-btn-primary',
+                ]:
+                    if captured["token"]:
+                        break
+                    try:
+                        if page.locator(sel).count() > 0:
+                            page.locator(sel).first.click(timeout=3000)
+                            page.wait_for_timeout(5000)
+                    except Exception:
+                        continue
+
+            for cookie in ctx.cookies():
+                self.session.cookies.set(
+                    cookie["name"], cookie["value"],
+                    domain=cookie.get("domain", ".muasamcong.mpi.gov.vn")
+                )
+
+            browser.close()
+
+            if captured["token"]:
+                self.token = captured["token"]
+                print(f"✅ Có token (length: {len(self.token)})")
+                return True
+
+            print("❌ Không bắt được token")
+            return False
+
+    def search(self, keyword="", date_from=None, date_to=None,
+               page=0, page_size=50):
+        if not self.token:
+            self.refresh_token()
+
+        days_back = CONFIG.get("days_back", 1)
+        if date_from is None:
+            date_from = datetime.now() - timedelta(days=days_back)
+        if date_to is None:
+            date_to = datetime.now()
+
+        query_obj = {
+            "index": "es-contractor-selection",
+            "matchType": "all-1",
+            "matchFields": ["notifyNo", "bidName"],
+            "filters": [
+                {"fieldName": "publicDate", "searchType": "range",
+                 "from": date_from.strftime("%Y-%m-%dT00:00:00.000Z"),
+                 "to": date_to.strftime("%Y-%m-%dT23:59:59.999Z")},
+                {"fieldName": "type", "searchType": "in",
+                 "fieldValues": [NOTIFY_TYPES["TBMT"]]},
+                {"fieldName": "caseKHKQ", "searchType": "not_in",
+                 "fieldValues": ["1"]},
+            ],
+        }
+        if keyword:
+            query_obj["keyWordNotMatch"] = keyword
+
+        payload = [{
+            "pageSize": page_size,
+            "pageNumber": str(page),
+            "query": [query_obj],
+        }]
+        url = f"{BASE_URL}{API_PATH}?token={self.token}"
+
+        try:
+            r = self.session.post(url, json=payload, timeout=30, verify=False)
+            r.raise_for_status()
+            return r.json()
+        except requests.HTTPError as e:
+            if e.response.status_code in (401, 403):
+                self.refresh_token()
+                r = self.session.post(url, json=payload, timeout=30, verify=False)
+                r.raise_for_status()
+                return r.json()
+            raise
+
+    def search_all(self, keyword="", max_pages=30):
+        days_back = CONFIG.get("days_back", 1)
+        date_from = datetime.now() - timedelta(days=days_back)
+        date_to = datetime.now()
+        page = 0
+        while page < max_pages:
+            try:
+                result = self.search(keyword, date_from, date_to, page, 50)
+            except Exception as e:
+                print(f"  ❌ Lỗi trang {page}: {e}")
+                break
+
+            content = result.get("page", {}).get("content", [])
+            if not content:
+                break
+            for item in content:
+                yield self.parse_tender(item)
+
+            if page >= result.get("page", {}).get("totalPages", 1) - 1:
+                break
+            page += 1
+
+    @staticmethod
+    def parse_tender(item):
+        location = ""
+        prov_code = ""
+        prov_name = ""
+        if item.get("locations"):
+            loc = item["locations"][0]
+            prov_code = loc.get("provCode", "")
+            prov_name = loc.get("provName", "")
+            parts = []
+            if loc.get("districtName"):
+                parts.append(loc["districtName"])
+            if loc.get("provName"):
+                parts.append(loc["provName"])
+            location = ", ".join(parts)
+
+        bid_name = ""
+        if item.get("bidName"):
+            bid_name = item["bidName"][0] if isinstance(item["bidName"], list) else str(item["bidName"])
+
+        bid_price = 0
+        if item.get("bidPrice"):
+            bid_price = item["bidPrice"][0] if isinstance(item["bidPrice"], list) else item["bidPrice"]
+
+        invest_field_code = ""
+        if item.get("investField"):
+            invest_field_code = item["investField"][0] if isinstance(item["investField"], list) else str(item["investField"])
+
+        return {
+            "notify_no": item.get("notifyNoStand", ""),
+            "notify_no_short": item.get("notifyNo", ""),  # Không có -00
+            "notify_id": item.get("notifyId", "") or item.get("id", ""),  # UUID
+            "bid_name": bid_name,
+            "investor_name": item.get("investorName", ""),
+            "bid_price": bid_price,
+            "bid_form_code": item.get("bidForm", ""),
+            "bid_form": BID_FORMS.get(item.get("bidForm", ""), item.get("bidForm", "")),
+            "bid_mode": item.get("bidMode", ""),
+            "invest_field_code": invest_field_code,
+            "invest_field": INVEST_FIELDS.get(invest_field_code, invest_field_code),
+            "location": location,
+            "prov_code": prov_code,
+            "prov_name": prov_name,
+            "close_date": item.get("bidCloseDate", ""),
+            "open_date": item.get("bidOpenDate", ""),
+            "public_date": item.get("publicDate", ""),
+            "is_domestic": item.get("isDomestic", 0),
+            "is_internet": item.get("isInternet", 1),
+            "plan_no": item.get("planNo", ""),
+            "process_apply": item.get("processApply", "LDT"),
+            "step_code": item.get("stepCode", "notify-contractor-step-1-tbmt"),
+            "es_type": item.get("type", "es-notify-contractor"),
+        }
+
+    @staticmethod
+    def detail_url(tender):
+        """Build URL chi tiết của gói thầu (full Liferay portal URL)"""
+        if isinstance(tender, str):
+            # Backward compat: nếu chỉ truyền notify_no
+            return f"{BASE_URL}/web/guest/home-search?keyword={tender}"
+        
+        # Build full URL với tất cả tham số cần thiết
+        notify_id = tender.get("notify_id", "")
+        notify_no_short = tender.get("notify_no_short", "")
+        plan_no = tender.get("plan_no", "")
+        process_apply = tender.get("process_apply", "LDT")
+        bid_mode = tender.get("bid_mode", "1_MTHS")
+        bid_form_code = tender.get("bid_form_code", "DTRR")
+        is_internet = tender.get("is_internet", 1)
+        es_type = tender.get("es_type", "es-notify-contractor")
+        step_code = tender.get("step_code", "notify-contractor-step-1-tbmt")
+        
+        if not notify_id:
+            # Fallback: search theo notify_no
+            return f"{BASE_URL}/web/guest/home-search?keyword={tender.get('notify_no', '')}"
+        
+        params = (
+            f"p_p_id=egpportalcontractorselectionv2_WAR_egpportalcontractorselectionv2"
+            f"&p_p_lifecycle=0&p_p_state=normal&p_p_mode=view"
+            f"&_egpportalcontractorselectionv2_WAR_egpportalcontractorselectionv2_render=detail-v2"
+            f"&type={es_type}"
+            f"&stepCode={step_code}"
+            f"&id={notify_id}"
+            f"&notifyId={notify_id}"
+            f"&inputResultId=undefined"
+            f"&bidOpenId=undefined"
+            f"&techReqId=undefined"
+            f"&bidPreNotifyResultId=undefined"
+            f"&bidPreOpenId=undefined"
+            f"&processApply={process_apply}"
+            f"&bidMode={bid_mode}"
+            f"&notifyNo={notify_no_short}"
+            f"&planNo={plan_no}"
+            f"&pno=undefined"
+            f"&step=tbmt"
+            f"&isInternet={is_internet}"
+            f"&caseKHKQ=undefined"
+            f"&bidForm={bid_form_code}"
+        )
+        return f"{BASE_URL}/web/guest/contractor-selection?{params}"
+
+
+# ============================================================
+# 🎯 FILTER (đọc từ config.yaml)
+# ============================================================
+
+def passes_filter(t):
+    f = CONFIG["filters"]
+    target_provinces = CONFIG.get("provinces", [])
+
+    # Giá
+    if t["bid_price"] < f["price_min"]:
+        return False, f"Giá thấp ({t['bid_price']:,})"
+    if t["bid_price"] > f["price_max"]:
+        return False, f"Giá cao ({t['bid_price']:,})"
+
+    # Tỉnh - so khớp theo TÊN tỉnh (vì sau sáp nhập 2025, code có thể đổi)
+    if target_provinces:
+        prov_match = False
+        prov_lower = t["prov_name"].lower()
+        for tp in target_provinces:
+            tp_lower = tp.lower().replace("tỉnh ", "").replace("thành phố ", "")
+            if tp_lower in prov_lower or prov_lower in tp_lower:
+                prov_match = True
+                break
+        if not prov_match:
+            return False, f"Ngoài KV ({t['prov_name']})"
+
+    # Lĩnh vực
+    if f["fields"] and t["invest_field_code"] not in f["fields"]:
+        return False, f"Sai LV ({t['invest_field']})"
+
+    # Hình thức loại trừ
+    if f["exclude_bid_forms"] and t["bid_form_code"] in f["exclude_bid_forms"]:
+        return False, f"HT loại trừ ({t['bid_form']})"
+
+    # Trong nước
+    if f["domestic_only"] and not t["is_domestic"]:
+        return False, "Nước ngoài"
+
+    # Keywords
+    name_lower = t["bid_name"].lower()
+    if f["keywords_must_have"]:
+        if not any(kw.lower() in name_lower for kw in f["keywords_must_have"]):
+            return False, "Không có TK bắt buộc"
+    if f["keywords_exclude"]:
+        for kw in f["keywords_exclude"]:
+            if kw.lower() in name_lower:
+                return False, f"Có TK loại trừ: '{kw}'"
+
+    return True, "OK"
+
+
+# ============================================================
+# 💾 DATABASE
+# ============================================================
+
+DB_PATH = CONFIG["database"]["path"]
+
+
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS tenders (
+            notify_no TEXT PRIMARY KEY,
+            notify_no_short TEXT,
+            notify_id TEXT,
+            bid_name TEXT, investor_name TEXT, bid_price INTEGER,
+            bid_form TEXT, bid_form_code TEXT, bid_mode TEXT,
+            invest_field TEXT, invest_field_code TEXT,
+            location TEXT, prov_code TEXT, prov_name TEXT,
+            close_date TEXT, open_date TEXT, public_date TEXT,
+            is_domestic INTEGER, is_internet INTEGER,
+            plan_no TEXT, process_apply TEXT, step_code TEXT, es_type TEXT,
+            passed_filter INTEGER, filter_reason TEXT,
+            crawled_at TEXT,
+            first_seen_at TEXT
+        )
+    """)
+    # Migration: thêm cột mới nếu chưa có (cho DB cũ)
+    new_cols = [
+        "notify_no_short TEXT", "notify_id TEXT",
+        "prov_name TEXT", "open_date TEXT", "is_domestic INTEGER",
+        "is_internet INTEGER",
+        "bid_form_code TEXT", "invest_field_code TEXT",
+        "plan_no TEXT", "process_apply TEXT", "step_code TEXT", "es_type TEXT",
+        "first_seen_at TEXT"
+    ]
+    for col in new_cols:
+        try:
+            conn.execute(f"ALTER TABLE tenders ADD COLUMN {col}")
+        except sqlite3.OperationalError:
+            pass  # Cột đã tồn tại
+    conn.commit()
+    return conn
+
+
+def is_seen(conn, notify_no):
+    return conn.execute(
+        "SELECT 1 FROM tenders WHERE notify_no=?", (notify_no,)
+    ).fetchone() is not None
+
+
+def save(conn, t, passed, reason):
+    now = datetime.now().isoformat()
+    conn.execute("""
+        INSERT OR REPLACE INTO tenders 
+        (notify_no, notify_no_short, notify_id,
+         bid_name, investor_name, bid_price, bid_form, bid_form_code,
+         bid_mode, invest_field, invest_field_code, location, prov_code, prov_name,
+         close_date, open_date, public_date, is_domestic, is_internet,
+         plan_no, process_apply, step_code, es_type,
+         passed_filter, filter_reason, crawled_at, first_seen_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+                COALESCE((SELECT first_seen_at FROM tenders WHERE notify_no=?), ?))
+    """, (
+        t["notify_no"], t.get("notify_no_short", ""), t.get("notify_id", ""),
+        t["bid_name"], t["investor_name"], t["bid_price"],
+        t["bid_form"], t["bid_form_code"], t["bid_mode"],
+        t["invest_field"], t["invest_field_code"],
+        t["location"], t["prov_code"], t["prov_name"],
+        t["close_date"], t["open_date"], t["public_date"],
+        t["is_domestic"], t.get("is_internet", 1),
+        t.get("plan_no", ""), t.get("process_apply", "LDT"),
+        t.get("step_code", "notify-contractor-step-1-tbmt"),
+        t.get("es_type", "es-notify-contractor"),
+        1 if passed else 0, reason, now,
+        t["notify_no"], now,
+    ))
+    conn.commit()
+
+
+# ============================================================
+# 📊 GOOGLE SHEET UPLOAD (4 tabs)
+# ============================================================
+
+def upload_to_gsheet():
+    gs_config = CONFIG["google_sheet"]
+    spreadsheet_id = gs_config["spreadsheet_id"]
+    sheet_name = gs_config.get("sheet_name", "Gói thầu")
+
+    if not spreadsheet_id or "PASTE" in spreadsheet_id:
+        print("⚠️ Chưa cấu hình spreadsheet_id")
+        return False
+
+    creds_file = "credentials.json"
+    if not os.path.exists(creds_file):
+        print(f"⚠️ Không tìm thấy {creds_file}")
+        return False
+
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+    except ImportError:
+        print("⚠️ Cài: pip install gspread google-auth")
+        return False
+
+    print("📤 Đang upload Google Sheet...")
+
+    try:
+        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+        creds = Credentials.from_service_account_file(creds_file, scopes=scopes)
+        client = gspread.authorize(creds)
+        sh = client.open_by_key(spreadsheet_id)
+
+        # Lấy data
+        conn = sqlite3.connect(DB_PATH)
+        cursor = conn.execute("""
+            SELECT notify_no, bid_name, investor_name, bid_price, bid_form,
+                   invest_field, prov_name, close_date, public_date,
+                   first_seen_at,
+                   notify_no_short, notify_id, plan_no, process_apply,
+                   bid_mode, bid_form_code, is_internet, es_type, step_code
+            FROM tenders WHERE passed_filter=1
+            ORDER BY public_date DESC
+        """)
+        rows = cursor.fetchall()
+        conn.close()
+
+        if not rows:
+            print("  ℹ️ Chưa có gói nào qua filter")
+            return False
+
+        # Upload Tab 1: "Tất cả gói thầu"
+        upload_main_tab(sh, sheet_name, rows)
+        
+        # Setup các tab phụ (formula tự pull data)
+        setup_tracking_tab(sh, sheet_name)
+        setup_deadline_tab(sh, sheet_name)
+        
+        sheet_url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
+        print(f"✅ Đã upload {len(rows)} gói")
+        print(f"🔗 {sheet_url}")
+        return True
+
+    except Exception as e:
+        print(f"❌ Lỗi Google Sheet: {e}")
+        import traceback
+        traceback.print_exc()
+        return False
+
+
+def upload_main_tab(sh, sheet_name, rows):
+    """Tab 1: Tất cả gói thầu - 16 cột chi tiết"""
+    import gspread
+    
+    try:
+        ws = sh.worksheet(sheet_name)
+        ws.clear()
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=sheet_name, rows=2000, cols=20)
+
+    # Header (16 cột theo thiết kế)
+    headers = [
+        "Mã TBMT", "Tên gói thầu", "Bên mời thầu", "Giá (VNĐ)",
+        "Hình thức", "Lĩnh vực", "Tỉnh", "Hạn nộp", "Ngày đăng",
+        "Link", "Trạng thái", "Ghi chú", "Ngày còn lại",
+        "Ưu tiên", "Phương thức", "Quy trình"
+    ]
+
+    # Build data
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    data = [headers]
+    for row in rows:
+        notify_no = row[0]
+        # Build tender dict từ row để pass vào detail_url
+        tender_dict = {
+            "notify_no": row[0],
+            "notify_no_short": row[10] or "",
+            "notify_id": row[11] or "",
+            "plan_no": row[12] or "",
+            "process_apply": row[13] or "LDT",
+            "bid_mode": row[14] or "1_MTHS",
+            "bid_form_code": row[15] or "DTRR",
+            "is_internet": row[16] if row[16] is not None else 1,
+            "es_type": row[17] or "es-notify-contractor",
+            "step_code": row[18] or "notify-contractor-step-1-tbmt",
+        }
+        detail_link = TenderScraper.detail_url(tender_dict)
+        link_formula = f'=HYPERLINK("{detail_link}";"Xem")'
+        
+        # Format hạn nộp - parse từ ISO sang Date object Python rồi tính sẵn ngày còn lại
+        # Tránh phụ thuộc Google Sheet locale parse text date
+        close_date_str = row[7][:10] if row[7] else ""  # "2026-05-15"
+        public_date_str = row[8][:10] if row[8] else ""
+        
+        # Tính số ngày còn lại bằng Python (không dùng formula)
+        days_left = ""
+        if close_date_str:
+            try:
+                close_date_obj = datetime.strptime(close_date_str, "%Y-%m-%d").date()
+                today = datetime.now().date()
+                days_left = (close_date_obj - today).days
+            except Exception:
+                days_left = ""
+        
+        data.append([
+            row[0],            # A: Mã TBMT
+            row[1],            # B: Tên
+            row[2],            # C: BMT
+            row[3],            # D: Giá
+            row[4],            # E: Hình thức
+            row[5],            # F: Lĩnh vực
+            row[6],            # G: Tỉnh
+            close_date_str,    # H: Hạn nộp (yyyy-mm-dd, sẽ được Sheet auto-detect là DATE)
+            public_date_str,   # I: Ngày đăng
+            link_formula,      # J: Link
+            "Mới",             # K: Trạng thái
+            "",                # L: Ghi chú
+            days_left,         # M: Ngày còn lại (số nguyên, tính sẵn)
+            "",                # N: Ưu tiên
+            "",                # O: Phương thức
+            "",                # P: Quy trình
+        ])
+
+    # Upload data
+    ws.update(values=data, range_name='A1', value_input_option='USER_ENTERED')
+    
+    # Format header
+    ws.format("A1:P1", {
+        "backgroundColor": {"red": 0.18, "green": 0.33, "blue": 0.59},
+        "textFormat": {
+            "foregroundColor": {"red": 1, "green": 1, "blue": 1},
+            "bold": True,
+            "fontSize": 11
+        },
+        "horizontalAlignment": "CENTER",
+        "verticalAlignment": "MIDDLE",
+    })
+    
+    # Format cột giá
+    ws.format("D2:D2000", {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}})
+    
+    # Format ngày
+    ws.format("H2:I2000", {"numberFormat": {"type": "DATE", "pattern": "dd/mm/yyyy"}})
+    
+    # Freeze panes (cố định header + 2 cột đầu)
+    ws.freeze(rows=1, cols=2)
+    
+    # Set column widths
+    widths = [
+        (0, 130),   # A: Mã TBMT
+        (1, 380),   # B: Tên
+        (2, 250),   # C: BMT
+        (3, 130),   # D: Giá
+        (4, 160),   # E: Hình thức
+        (5, 90),    # F: Lĩnh vực
+        (6, 130),   # G: Tỉnh
+        (7, 100),   # H: Hạn nộp
+        (8, 100),   # I: Ngày đăng
+        (9, 70),    # J: Link
+        (10, 130),  # K: Trạng thái
+        (11, 200),  # L: Ghi chú
+        (12, 90),   # M: Ngày còn lại
+        (13, 90),   # N: Ưu tiên
+        (14, 130),  # O: Phương thức
+        (15, 100),  # P: Quy trình
+    ]
+    requests_batch = []
+    for col_idx, width in widths:
+        requests_batch.append({
+            "updateDimensionProperties": {
+                "range": {"sheetId": ws.id, "dimension": "COLUMNS",
+                          "startIndex": col_idx, "endIndex": col_idx + 1},
+                "properties": {"pixelSize": width},
+                "fields": "pixelSize",
+            }
+        })
+    
+    # Set row height for header
+    requests_batch.append({
+        "updateDimensionProperties": {
+            "range": {"sheetId": ws.id, "dimension": "ROWS",
+                      "startIndex": 0, "endIndex": 1},
+            "properties": {"pixelSize": 40},
+            "fields": "pixelSize",
+        }
+    })
+    
+    sh.batch_update({"requests": requests_batch})
+    
+    # Data validation cho cột K (Trạng thái) - dropdown
+    setup_data_validation(sh, ws, len(rows))
+    
+    # Conditional formatting
+    setup_conditional_formatting(sh, ws)
+    
+    # Apply auto filter
+    ws.set_basic_filter()
+
+
+def setup_data_validation(sh, ws, num_rows):
+    """Setup dropdown cho cột Trạng thái và Ưu tiên"""
+    requests_batch = [
+        # Cột K: Trạng thái
+        {
+            "setDataValidation": {
+                "range": {
+                    "sheetId": ws.id,
+                    "startRowIndex": 1,
+                    "endRowIndex": num_rows + 100,
+                    "startColumnIndex": 10,
+                    "endColumnIndex": 11,
+                },
+                "rule": {
+                    "condition": {
+                        "type": "ONE_OF_LIST",
+                        "values": [
+                            {"userEnteredValue": "Mới"},
+                            {"userEnteredValue": "Đang xem"},
+                            {"userEnteredValue": "Đang làm HSDT"},
+                            {"userEnteredValue": "Đã nộp"},
+                            {"userEnteredValue": "Bỏ qua"},
+                            {"userEnteredValue": "Đã trúng"},
+                            {"userEnteredValue": "Trượt"},
+                        ]
+                    },
+                    "showCustomUi": True,
+                    "strict": False,
+                }
+            }
+        },
+        # Cột N: Ưu tiên
+        {
+            "setDataValidation": {
+                "range": {
+                    "sheetId": ws.id,
+                    "startRowIndex": 1,
+                    "endRowIndex": num_rows + 100,
+                    "startColumnIndex": 13,
+                    "endColumnIndex": 14,
+                },
+                "rule": {
+                    "condition": {
+                        "type": "ONE_OF_LIST",
+                        "values": [
+                            {"userEnteredValue": "Cao"},
+                            {"userEnteredValue": "Trung bình"},
+                            {"userEnteredValue": "Thấp"},
+                        ]
+                    },
+                    "showCustomUi": True,
+                    "strict": False,
+                }
+            }
+        },
+    ]
+    sh.batch_update({"requests": requests_batch})
+
+
+def setup_conditional_formatting(sh, ws):
+    """Highlight các trạng thái và deadline.
+    
+    LƯU Ý: Khi dùng Google Sheets API, CUSTOM_FORMULA KHÔNG cần dấu = ở đầu.
+    Nhưng khi gõ trên UI thì PHẢI có dấu =. Đây là quirk của API.
+    """
+    # Xóa conditional formatting cũ trước (tránh duplicate khi chạy lại)
+    try:
+        sheet_metadata = sh.fetch_sheet_metadata()
+        for s in sheet_metadata.get('sheets', []):
+            if s['properties']['sheetId'] == ws.id:
+                existing = s.get('conditionalFormats', [])
+                if existing:
+                    delete_requests = [{
+                        "deleteConditionalFormatRule": {
+                            "sheetId": ws.id,
+                            "index": 0
+                        }
+                    } for _ in existing]
+                    sh.batch_update({"requests": delete_requests})
+                break
+    except Exception:
+        pass
+    
+    requests_batch = [
+        # Hạn nộp < 3 ngày → đỏ
+        {
+            "addConditionalFormatRule": {
+                "rule": {
+                    "ranges": [{
+                        "sheetId": ws.id,
+                        "startRowIndex": 1, "endRowIndex": 2000,
+                        "startColumnIndex": 0, "endColumnIndex": 16,
+                    }],
+                    "booleanRule": {
+                        "condition": {
+                            "type": "CUSTOM_FORMULA",
+                            "values": [{"userEnteredValue": "=AND(ISNUMBER($M2),$M2>=0,$M2<3)"}]
+                        },
+                        "format": {
+                            "backgroundColor": {"red": 1.0, "green": 0.85, "blue": 0.85}
+                        }
+                    }
+                },
+                "index": 0
+            }
+        },
+        # Hạn nộp 3-7 ngày → cam
+        {
+            "addConditionalFormatRule": {
+                "rule": {
+                    "ranges": [{
+                        "sheetId": ws.id,
+                        "startRowIndex": 1, "endRowIndex": 2000,
+                        "startColumnIndex": 0, "endColumnIndex": 16,
+                    }],
+                    "booleanRule": {
+                        "condition": {
+                            "type": "CUSTOM_FORMULA",
+                            "values": [{"userEnteredValue": "=AND(ISNUMBER($M2),$M2>=3,$M2<=7)"}]
+                        },
+                        "format": {
+                            "backgroundColor": {"red": 1.0, "green": 0.95, "blue": 0.8}
+                        }
+                    }
+                },
+                "index": 0
+            }
+        },
+        # Quá hạn → xám + gạch ngang
+        {
+            "addConditionalFormatRule": {
+                "rule": {
+                    "ranges": [{
+                        "sheetId": ws.id,
+                        "startRowIndex": 1, "endRowIndex": 2000,
+                        "startColumnIndex": 0, "endColumnIndex": 16,
+                    }],
+                    "booleanRule": {
+                        "condition": {
+                            "type": "CUSTOM_FORMULA",
+                            "values": [{"userEnteredValue": "=AND(ISNUMBER($M2),$M2<0)"}]
+                        },
+                        "format": {
+                            "backgroundColor": {"red": 0.9, "green": 0.9, "blue": 0.9},
+                            "textFormat": {"strikethrough": True}
+                        }
+                    }
+                },
+                "index": 0
+            }
+        },
+        # Trạng thái = "Đã trúng" → xanh lá
+        {
+            "addConditionalFormatRule": {
+                "rule": {
+                    "ranges": [{
+                        "sheetId": ws.id,
+                        "startRowIndex": 1, "endRowIndex": 2000,
+                        "startColumnIndex": 0, "endColumnIndex": 16,
+                    }],
+                    "booleanRule": {
+                        "condition": {
+                            "type": "CUSTOM_FORMULA",
+                            "values": [{"userEnteredValue": '=$K2="Đã trúng"'}]
+                        },
+                        "format": {
+                            "backgroundColor": {"red": 0.85, "green": 0.95, "blue": 0.85}
+                        }
+                    }
+                },
+                "index": 0
+            }
+        },
+        # Trạng thái "Bỏ qua" / "Trượt" → xám nhạt
+        {
+            "addConditionalFormatRule": {
+                "rule": {
+                    "ranges": [{
+                        "sheetId": ws.id,
+                        "startRowIndex": 1, "endRowIndex": 2000,
+                        "startColumnIndex": 0, "endColumnIndex": 16,
+                    }],
+                    "booleanRule": {
+                        "condition": {
+                            "type": "CUSTOM_FORMULA",
+                            "values": [{"userEnteredValue": '=OR($K2="Bỏ qua",$K2="Trượt")'}]
+                        },
+                        "format": {
+                            "backgroundColor": {"red": 0.93, "green": 0.93, "blue": 0.93},
+                            "textFormat": {"foregroundColor": {"red": 0.5, "green": 0.5, "blue": 0.5}}
+                        }
+                    }
+                },
+                "index": 0
+            }
+        },
+    ]
+    
+    # Thử apply từng rule một, skip rule lỗi để không fail toàn bộ
+    success_count = 0
+    for req in requests_batch:
+        try:
+            sh.batch_update({"requests": [req]})
+            success_count += 1
+        except Exception as e:
+            print(f"  ⚠️ Skip 1 conditional rule: {str(e)[:80]}")
+    
+    if success_count > 0:
+        print(f"  ✅ Đã apply {success_count}/{len(requests_batch)} conditional formatting rules")
+
+
+def setup_tracking_tab(sh, main_sheet_name):
+    """Tab 2: Đang theo dõi - Pull data từ DB những gói có trạng thái Đang xem/Đang làm HSDT/Đã nộp.
+    
+    Lưu ý: Vì FILTER formula không hoạt động ổn định với locale tiếng Việt,
+    ta đọc trực tiếp trạng thái từ Sheet "Gói thầu" rồi ghi qua Tab "Đang theo dõi".
+    """
+    import gspread
+    
+    tab_name = "Đang theo dõi"
+    try:
+        ws = sh.worksheet(tab_name)
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=tab_name, rows=500, cols=20)
+    
+    ws.clear()
+    
+    # Header
+    headers = [
+        "Mã TBMT", "Tên gói thầu", "Bên mời thầu", "Giá (VNĐ)",
+        "Hình thức", "Lĩnh vực", "Tỉnh", "Hạn nộp", "Ngày đăng",
+        "Link", "Trạng thái", "Ghi chú", "Ngày còn lại",
+        "Ưu tiên", "Phương thức", "Quy trình"
+    ]
+    
+    # Đọc data từ tab "Gói thầu"
+    try:
+        main_ws = sh.worksheet(main_sheet_name)
+        all_data = main_ws.get_all_values()
+    except Exception as e:
+        print(f"  ⚠️ Không đọc được tab '{main_sheet_name}': {e}")
+        return
+    
+    # Filter: chỉ giữ dòng có cột K (index 10) là 1 trong các trạng thái cần
+    tracking_statuses = ["Đang xem", "Đang làm HSDT", "Đã nộp"]
+    filtered_rows = []
+    
+    if len(all_data) > 1:  # Có data (không chỉ header)
+        for row in all_data[1:]:  # Skip header
+            # Đảm bảo row đủ dài
+            if len(row) < 11:
+                continue
+            status = row[10]  # Cột K
+            if status in tracking_statuses:
+                filtered_rows.append(row)
+    
+    # Ghi data
+    if filtered_rows:
+        # Pad rows về đủ 16 cột
+        padded_rows = []
+        for row in filtered_rows:
+            padded = list(row) + [""] * (16 - len(row))
+            padded_rows.append(padded[:16])
+        data_to_write = [headers] + padded_rows
+    else:
+        data_to_write = [
+            headers,
+            ["(Chưa có gói thầu nào đang theo dõi - hãy đổi cột Trạng thái ở tab Gói thầu)"] + [""] * 15
+        ]
+    
+    ws.update(values=data_to_write, range_name='A1', value_input_option='USER_ENTERED')
+    
+    # Format header
+    ws.format("A1:P1", {
+        "backgroundColor": {"red": 0.18, "green": 0.33, "blue": 0.59},
+        "textFormat": {
+            "foregroundColor": {"red": 1, "green": 1, "blue": 1},
+            "bold": True,
+        },
+        "horizontalAlignment": "CENTER",
+    })
+    ws.format("D2:D500", {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}})
+    ws.freeze(rows=1)
+
+
+def setup_deadline_tab(sh, main_sheet_name):
+    """Tab 3: Lịch nộp HSDT - Pull các gói đang làm/đã nộp HSDT, sort theo Hạn nộp."""
+    import gspread
+    
+    tab_name = "Lịch nộp HSDT"
+    try:
+        ws = sh.worksheet(tab_name)
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=tab_name, rows=500, cols=20)
+    
+    ws.clear()
+    
+    # Header (chỉ các cột quan trọng)
+    headers = ["Mã TBMT", "Tên gói thầu", "Giá (VNĐ)", "Tỉnh", 
+               "Hạn nộp", "Trạng thái", "Ngày còn lại"]
+    
+    # Đọc data từ tab "Gói thầu"
+    try:
+        main_ws = sh.worksheet(main_sheet_name)
+        all_data = main_ws.get_all_values()
+    except Exception as e:
+        print(f"  ⚠️ Không đọc được tab '{main_sheet_name}': {e}")
+        return
+    
+    # Filter: chỉ "Đang làm HSDT" và "Đã nộp"
+    target_statuses = ["Đang làm HSDT", "Đã nộp"]
+    filtered_rows = []
+    
+    if len(all_data) > 1:
+        for row in all_data[1:]:
+            if len(row) < 13:
+                continue
+            status = row[10]  # K
+            if status in target_statuses:
+                # Lấy các cột: A(0), B(1), D(3), G(6), H(7), K(10), M(12)
+                filtered_rows.append([
+                    row[0],   # Mã TBMT
+                    row[1],   # Tên
+                    row[3],   # Giá
+                    row[6],   # Tỉnh
+                    row[7],   # Hạn nộp
+                    row[10],  # Trạng thái
+                    row[12] if len(row) > 12 else "",  # Ngày còn lại
+                ])
+    
+    # Sort theo Ngày còn lại (cột index 6) - số nhỏ lên đầu
+    def sort_key(r):
+        try:
+            return int(r[6]) if r[6] else 99999
+        except (ValueError, TypeError):
+            return 99999
+    filtered_rows.sort(key=sort_key)
+    
+    # Ghi data
+    if filtered_rows:
+        data_to_write = [headers] + filtered_rows
+    else:
+        data_to_write = [
+            headers,
+            ["(Chưa có gói thầu nào đang làm/đã nộp HSDT)"] + [""] * 6
+        ]
+    
+    ws.update(values=data_to_write, range_name='A1', value_input_option='USER_ENTERED')
+    
+    # Format header
+    ws.format("A1:G1", {
+        "backgroundColor": {"red": 0.18, "green": 0.33, "blue": 0.59},
+        "textFormat": {
+            "foregroundColor": {"red": 1, "green": 1, "blue": 1},
+            "bold": True,
+        },
+        "horizontalAlignment": "CENTER",
+    })
+    ws.format("C2:C500", {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}})
+    ws.freeze(rows=1)
+
+
+# ============================================================
+# 🚀 MAIN
+# ============================================================
+
+def run():
+    print(f"\n{'='*70}")
+    print(f"🚀 BẮT ĐẦU QUÉT - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"{'='*70}")
+    print(f"💻 Platform: {platform.system()}")
+    print(f"📅 Ngày: {CONFIG.get('days_back', 1)} ngày gần nhất")
+    print(f"📍 Tỉnh: {', '.join(CONFIG.get('provinces', ['Toàn quốc']))}")
+    f = CONFIG["filters"]
+    print(f"💰 Giá: {f['price_min']:,} - {f['price_max']:,} VNĐ")
+    print(f"📂 Lĩnh vực: {[INVEST_FIELDS.get(c, c) for c in f['fields']]}")
+    print()
+
+    conn = init_db()
+    scraper = TenderScraper()
+    stats = {"scanned": 0, "new": 0, "passed": 0, "filtered": 0}
+
+    try:
+        for t in scraper.search_all(keyword=""):
+            stats["scanned"] += 1
+
+            already_seen = is_seen(conn, t["notify_no"])
+            if not already_seen:
+                stats["new"] += 1
+
+            passed, reason = passes_filter(t)
+            save(conn, t, passed, reason)
+
+            if passed and not already_seen:
+                stats["passed"] += 1
+                short = t['bid_name'][:55] + ("..." if len(t['bid_name']) > 55 else "")
+                price_b = t['bid_price'] / 1_000_000_000
+                print(f"  ✅ {t['notify_no']} | {price_b:.2f}B | {t['invest_field']:8s} | {t['prov_name'][:15]:15s} | {short}")
+            elif not passed:
+                stats["filtered"] += 1
+    except Exception as e:
+        print(f"❌ Lỗi crawl: {e}")
+        import traceback
+        traceback.print_exc()
+
+    print(f"\n{'='*70}")
+    print(f"✅ HOÀN TẤT QUÉT")
+    print(f"{'='*70}")
+    print(f"📦 Tổng quét:  {stats['scanned']}")
+    print(f"🆕 Gói mới:    {stats['new']}")
+    print(f"✅ Qua filter: {stats['passed']}")
+    print(f"❌ Bị lọc:     {stats['filtered']}")
+
+    if CONFIG["google_sheet"].get("auto_upload"):
+        print()
+        upload_to_gsheet()
+
+    conn.close()
+
+
+if __name__ == "__main__":
+    run()

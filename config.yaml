@@ -1,0 +1,86 @@
+# ============================================================
+# CẤU HÌNH TENDER MONITOR
+# Sửa file này để thay đổi bộ lọc - KHÔNG cần đụng code Python
+# ============================================================
+
+# Phạm vi quét (số ngày gần nhất)
+days_back: 1
+
+# ============================================================
+# 5 TỈNH QUAN TÂM
+# Để rỗng [] = quét toàn quốc
+# Có thể thêm/bớt tỉnh tùy ý
+# ============================================================
+provinces:
+  - "An Giang"
+  - "Đồng Tháp"
+  - "Vĩnh Long"
+  - "Đồng Nai"
+  - "Tây Ninh"
+
+# ============================================================
+# BỘ LỌC GÓI THẦU
+# ============================================================
+filters:
+  # Khoảng giá (VNĐ)
+  price_min: 300_000_000      # 300 triệu
+  price_max: 5_000_000_000    # 5 tỷ
+
+  # Lĩnh vực: TV=Tư vấn, XL=Xây lắp, HH=Hàng hóa, PTV=Phi tư vấn, HHXL=Hỗn hợp
+  fields:
+    - "TV"
+    - "XL"
+
+  # Hình thức loại trừ: CDT=Chỉ định thầu
+  exclude_bid_forms:
+    - "CDT"
+
+  # Chỉ gói trong nước
+  domestic_only: true
+
+  # Từ khóa BẮT BUỘC chứa (gói thầu phải chứa ít nhất 1 từ này)
+  # Để rỗng [] = không lọc theo từ khóa
+  keywords_must_have:
+    - "xây dựng"
+    - "xây lắp"
+    - "thi công"
+    - "công trình"
+    - "tư vấn thiết kế"
+    - "thiết kế"
+    - "khảo sát"
+    - "lập dự án"
+    - "lập báo cáo"
+    - "cải tạo"
+    - "sửa chữa"
+    - "nâng cấp"
+    - "xây mới"
+    - "giám sát thi công"
+
+  # Từ khóa LOẠI TRỪ
+  keywords_exclude:
+    - "thuốc"
+    - "vắc xin"
+    - "vaccine"
+    - "y tế chuyên sâu"
+    - "phẫu thuật"
+    - "hóa chất"
+    - "sinh phẩm"
+
+# ============================================================
+# GOOGLE SHEET
+# ============================================================
+google_sheet:
+  # Spreadsheet ID lấy từ URL Google Sheet
+  spreadsheet_id: "1SRSR-KxwkRO7cfGd9AgQlHIUtwfHnBNNpemh36VNTKU"
+  
+  # Tên sheet con (sẽ tự tạo nếu chưa có)
+  sheet_name: "Gói thầu"
+  
+  # Tự động upload sau khi quét xong
+  auto_upload: true
+
+# ============================================================
+# DATABASE
+# ============================================================
+database:
+  path: "tenders.db"
