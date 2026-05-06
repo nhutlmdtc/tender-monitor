@@ -17,6 +17,7 @@ provinces:
   - "Vĩnh Long"
   - "Đồng Nai"
   - "Tây Ninh"
+  - "Cần Thơ"
 
 # ============================================================
 # BỘ LỌC GÓI THẦU
@@ -55,6 +56,8 @@ filters:
     - "nâng cấp"
     - "xây mới"
     - "giám sát thi công"
+    - "viễn thông"
+    - "cáp quang"
 
   # Từ khóa LOẠI TRỪ
   keywords_exclude:
