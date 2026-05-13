@@ -17,7 +17,6 @@ provinces:
   - "Vĩnh Long"
   - "Đồng Nai"
   - "Tây Ninh"
-  - "Thành phố Cần Thơ"
 
 # ============================================================
 # BỘ LỌC GÓI THẦU
@@ -39,7 +38,11 @@ filters:
   # Chỉ gói trong nước
   domestic_only: true
 
-  # Từ khóa BẮT BUỘC chứa (gói thầu phải chứa ít nhất 1 từ này)
+  # ----------------------------------------------------------
+  # TỪ KHÓA TRONG TÊN GÓI THẦU
+  # ----------------------------------------------------------
+
+  # Từ khóa BẮT BUỘC chứa (gói phải có ít nhất 1 từ)
   # Để rỗng [] = không lọc theo từ khóa
   keywords_must_have:
     - "xây dựng"
@@ -56,10 +59,8 @@ filters:
     - "nâng cấp"
     - "xây mới"
     - "giám sát thi công"
-    - "viễn thông"
-    - "cáp quang"
 
-  # Từ khóa LOẠI TRỪ
+  # Từ khóa LOẠI TRỪ (gói chứa từ này sẽ bị bỏ qua)
   keywords_exclude:
     - "thuốc"
     - "vắc xin"
@@ -69,16 +70,78 @@ filters:
     - "hóa chất"
     - "sinh phẩm"
 
+  # ============================================================
+  # BỘ LỌC BÊN MỜI THẦU - Logic OR linh hoạt
+  #
+  # 📋 CÁCH HOẠT ĐỘNG:
+  #
+  # ① BLACKLIST (investors_exclude) - Luôn áp dụng
+  #    → BMT trong list này SẼ BỊ LOẠI TRỪ
+  #
+  # ② WHITELIST + KEYWORD (OR logic) - Kết hợp linh hoạt
+  #    → Gói PASS nếu khớp investors_must_have HOẶC investor_keywords
+  #    → Nếu cả 2 đều rỗng = không lọc theo BMT (lấy tất cả)
+  #
+  # 💡 LƯU Ý:
+  # - Code tự động bỏ dấu + không phân biệt hoa thường
+  # - So sánh CHỨA: "Sở Xây dựng" sẽ match "Sở Xây dựng An Giang"
+  #
+  # 🎯 VÍ DỤ:
+  # 
+  # Use case 1: Chỉ dùng blacklist (loại bỏ vài BMT)
+  #   investors_exclude: ["Bộ Quốc phòng"]
+  #   investors_must_have: []
+  #   investor_keywords: []
+  #   → Lấy hết, chỉ loại Bộ Quốc phòng
+  #
+  # Use case 2: Chỉ keyword (lấy trường học + bệnh viện)
+  #   investors_exclude: []
+  #   investors_must_have: []
+  #   investor_keywords: ["trường", "bệnh viện"]
+  #   → Chỉ lấy gói của trường học, bệnh viện
+  #
+  # Use case 3: Whitelist cụ thể + keyword bao quát
+  #   investors_exclude: ["Quân đội"]
+  #   investors_must_have: ["Sở Xây dựng An Giang"]
+  #   investor_keywords: ["trường", "bệnh viện"]
+  #   → Lấy gói của: Sở XD An Giang HOẶC trường HOẶC bệnh viện
+  #     (loại trừ Quân đội)
+  # ============================================================
+
+  # BLACKLIST - Luôn áp dụng, BMT trong list này SẼ BỊ LOẠI TRỪ
+  investors_exclude: []
+    # Ví dụ:
+    # - "Bộ Quốc phòng"
+    # - "Công an"
+
+  # WHITELIST - Tên BMT cụ thể muốn theo dõi (OR với keyword)
+  investors_must_have: []
+  - "Viettel"
+  - "VNPT Đồng Tháp"
+  - "VNPT An Giang"
+  - "VNPT Vĩnh Long"
+  - "VNPT Đồng Nai"
+  - "VNPT Cần Thơ"
+  - "VNPT"
+  
+  # KEYWORD - Từ khóa trong tên BMT (OR với whitelist)
+  investor_keywords: []
+    - "Viễn thông"        # Các Viễn thông tỉnh, Trung tâm Viễn thông
+    - "VNPT"     # VNPT
+    - "UBND"          # UBND các cấp
+    - "Quy dat"
+    - "Ban quan ly du an"
+
 # ============================================================
 # GOOGLE SHEET
 # ============================================================
 google_sheet:
   # Spreadsheet ID lấy từ URL Google Sheet
   spreadsheet_id: "1SRSR-KxwkRO7cfGd9AgQlHIUtwfHnBNNpemh36VNTKU"
-  
+
   # Tên sheet con (sẽ tự tạo nếu chưa có)
   sheet_name: "Gói thầu"
-  
+
   # Tự động upload sau khi quét xong
   auto_upload: true
 
