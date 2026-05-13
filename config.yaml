@@ -110,8 +110,6 @@ filters:
 
   # BLACKLIST - Luôn áp dụng, BMT trong list này SẼ BỊ LOẠI TRỪ
   investors_exclude: []
-    - "Bộ Quốc phòng"
-    - "Công an"
 
   # WHITELIST - Tên BMT cụ thể muốn theo dõi (OR với keyword)
   investors_must_have: []
