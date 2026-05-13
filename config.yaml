@@ -16,7 +16,8 @@ provinces:
   - "Đồng Tháp"
   - "Vĩnh Long"
   - "Đồng Nai"
- 
+  - "Tây Ninh"
+
 # ============================================================
 # BỘ LỌC GÓI THẦU
 # ============================================================
@@ -109,27 +110,26 @@ filters:
 
   # BLACKLIST - Luôn áp dụng, BMT trong list này SẼ BỊ LOẠI TRỪ
   investors_exclude: []
-    # Ví dụ:
-    # - "Bộ Quốc phòng"
-    # - "Công an"
+    - "Bộ Quốc phòng"
+    - "Công an"
 
   # WHITELIST - Tên BMT cụ thể muốn theo dõi (OR với keyword)
   investors_must_have: []
-  - "Viettel"
-  - "VNPT Đồng Tháp"
-  - "VNPT An Giang"
-  - "VNPT Vĩnh Long"
-  - "VNPT Đồng Nai"
-  - "VNPT Cần Thơ"
-  - "VNPT"
-  
+     - "Viễn thông"
+    - "VNPT"
+    - "Viettel"
+    - "Mobifone"
+    - "Mobi"
+    - "Quỹ đất"
+
   # KEYWORD - Từ khóa trong tên BMT (OR với whitelist)
   investor_keywords: []
-    - "Viễn thông"        # Các Viễn thông tỉnh, Trung tâm Viễn thông
-    - "VNPT"     # VNPT
-    - "UBND"          # UBND các cấp
-    - "Quy dat"
-    - "Ban quan ly du an"
+    - "Viễn thông"
+    - "VNPT"
+    - "Viettel"
+    - "Mobifone"
+    - "Mobi"
+    - "Quỹ đất"
 
 # ============================================================
 # GOOGLE SHEET
