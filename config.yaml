@@ -115,7 +115,7 @@ filters:
     # - "Công an"
 
   # WHITELIST - Tên BMT cụ thể muốn theo dõi (OR với keyword)
-  investors_must_have: []
+  investors_must_have:
     # Ví dụ:
     - "Viễn thông Đồng Tháp"
     - "Viễn thông Vĩnh Long"
@@ -124,13 +124,13 @@ filters:
     - "Viễn thông Tây Ninh"
     - "Viettel Đồng Tháp"
     - "Viettel Vĩnh Long"
-    - "Trung tâm hạ tầng mạng Miền Nam - Chi nhánh ổng công ty hạ tầng mạng"
+    - "Trung tâm hạ tầng mạng Miền Nam"
     - "Mobifone Đồng Tháp"
     - "Mobifone Vĩnh Long"
     - "Mobifone An Giang"
  
   # KEYWORD - Từ khóa trong tên BMT (OR với whitelist)
-  investor_keywords: []
+  investor_keywords:
     # Ví dụ:
     - "Viễn thông"
     - "Viettel"
