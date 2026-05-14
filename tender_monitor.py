@@ -1625,12 +1625,23 @@ def run():
         import traceback
         traceback.print_exc()
 
+    # ============================================================
+    # 🔄 RE-FILTER TOÀN BỘ DB với config hiện tại
+    # Khi user đổi filter (đặc biệt BMT), gói cũ phải được đánh giá lại
+    # ============================================================
+    print()
+    print("🔄 Re-filter toàn bộ gói trong DB với config hiện tại...")
+    refilter_stats = refilter_all_db(conn)
+    print(f"   ✅ Pass mới: {refilter_stats['now_pass']:5d} gói")
+    print(f"   ❌ Bị loại:  {refilter_stats['now_fail']:5d} gói")
+    print(f"   🔄 Đã đổi:   {refilter_stats['changed']:5d} gói (so với lần trước)")
+
     print(f"\n{'='*70}")
     print(f"✅ HOÀN TẤT QUÉT")
     print(f"{'='*70}")
     print(f"📦 Tổng quét:  {stats['scanned']}")
     print(f"🆕 Gói mới:    {stats['new']}")
-    print(f"✅ Qua filter: {stats['passed']}")
+    print(f"✅ Qua filter (lần này): {stats['passed']}")
     print(f"❌ Bị lọc:     {stats['filtered']}")
 
     if CONFIG["google_sheet"].get("auto_upload"):
@@ -1638,6 +1649,77 @@ def run():
         upload_to_gsheet()
 
     conn.close()
+
+
+def refilter_all_db(conn):
+    """Re-filter TẤT CẢ gói trong DB với config hiện tại.
+    
+    Quan trọng: Khi user đổi config (filter BMT, giá, từ khóa...),
+    các gói cũ trong DB phải được đánh giá lại theo filter mới.
+    Nếu không, gói cũ vẫn giữ passed_filter=1 dù không còn match filter mới.
+    """
+    cursor = conn.execute("""
+        SELECT notify_no, bid_name, investor_name, bid_price,
+               bid_form, bid_form_code, bid_mode,
+               invest_field, invest_field_code,
+               location, prov_code, prov_name,
+               close_date, open_date, public_date,
+               is_domestic, passed_filter
+        FROM tenders
+    """)
+    
+    all_rows = cursor.fetchall()
+    stats = {"now_pass": 0, "now_fail": 0, "changed": 0}
+    updates = []
+    
+    for row in all_rows:
+        # Build tender dict từ DB row
+        t = {
+            "notify_no": row[0],
+            "bid_name": row[1] or "",
+            "investor_name": row[2] or "",
+            "bid_price": row[3] or 0,
+            "bid_form": row[4] or "",
+            "bid_form_code": row[5] or "",
+            "bid_mode": row[6] or "",
+            "invest_field": row[7] or "",
+            "invest_field_code": row[8] or "",
+            "location": row[9] or "",
+            "prov_code": row[10] or "",
+            "prov_name": row[11] or "",
+            "close_date": row[12] or "",
+            "open_date": row[13] or "",
+            "public_date": row[14] or "",
+            "is_domestic": row[15] or 0,
+        }
+        old_passed = row[16] or 0
+        
+        # Apply filter mới
+        passed, reason = passes_filter(t)
+        new_passed = 1 if passed else 0
+        
+        # Đếm thay đổi
+        if new_passed != old_passed:
+            stats["changed"] += 1
+        
+        if new_passed == 1:
+            stats["now_pass"] += 1
+        else:
+            stats["now_fail"] += 1
+        
+        # Chỉ update nếu khác
+        if new_passed != old_passed:
+            updates.append((new_passed, reason, row[0]))
+    
+    # Batch update
+    if updates:
+        conn.executemany(
+            "UPDATE tenders SET passed_filter=?, filter_reason=? WHERE notify_no=?",
+            updates
+        )
+        conn.commit()
+    
+    return stats
 
 
 if __name__ == "__main__":
