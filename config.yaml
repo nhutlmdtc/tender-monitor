@@ -70,6 +70,74 @@ filters:
     - "hóa chất"
     - "sinh phẩm"
 
+  # ============================================================
+  # BỘ LỌC BÊN MỜI THẦU - Logic OR linh hoạt
+  #
+  # 📋 CÁCH HOẠT ĐỘNG:
+  #
+  # ① BLACKLIST (investors_exclude) - Luôn áp dụng
+  #    → BMT trong list này SẼ BỊ LOẠI TRỪ
+  #
+  # ② WHITELIST + KEYWORD (OR logic) - Kết hợp linh hoạt
+  #    → Gói PASS nếu khớp investors_must_have HOẶC investor_keywords
+  #    → Nếu CẢ 2 đều rỗng = không lọc theo BMT (lấy tất cả)
+  #
+  # 💡 LƯU Ý:
+  # - Code tự động bỏ dấu + không phân biệt hoa thường
+  # - So sánh CHỨA: "Sở Xây dựng" sẽ match "Sở Xây dựng An Giang"
+  #
+  # 🎯 VÍ DỤ:
+  #
+  # Use case 1: Chỉ blacklist (loại bỏ vài BMT)
+  #   investors_exclude: ["Bộ Quốc phòng"]
+  #   investors_must_have: []
+  #   investor_keywords: []
+  #   → Lấy hết, chỉ loại Bộ Quốc phòng
+  #
+  # Use case 2: Chỉ keyword (trường + bệnh viện)
+  #   investors_exclude: []
+  #   investors_must_have: []
+  #   investor_keywords: ["trường", "bệnh viện"]
+  #   → Chỉ lấy gói của trường học, bệnh viện
+  #
+  # Use case 3: Whitelist cụ thể + keyword bao quát
+  #   investors_exclude: ["Quân đội"]
+  #   investors_must_have: ["Sở Xây dựng An Giang"]
+  #   investor_keywords: ["trường", "bệnh viện"]
+  #   → Lấy gói của: Sở XD An Giang HOẶC trường HOẶC bệnh viện
+  #     (loại trừ Quân đội)
+  # ============================================================
+
+  # BLACKLIST - Luôn áp dụng, BMT trong list này SẼ BỊ LOẠI TRỪ
+  investors_exclude: []
+    # Ví dụ:
+    # - "Bộ Quốc phòng"
+    # - "Công an"
+
+  # WHITELIST - Tên BMT cụ thể muốn theo dõi (OR với keyword)
+  investors_must_have: []
+    # Ví dụ:
+    - "Viễn thông Đồng Tháp"
+    - "Viễn thông Vĩnh Long"
+    - "Viễn thông An Giang"
+    - "Viễn thông Đồng Nai"
+    - "Viễn thông Tây Ninh"
+    - "Viettel Đồng Tháp"
+    - "Viettel Vĩnh Long"
+    - "Trung tâm hạ tầng mạng Miền Nam - Chi nhánh ổng công ty hạ tầng mạng"
+    - "Mobifone Đồng Tháp"
+    - "Mobifone Vĩnh Long"
+    - "Mobifone An Giang"
+ 
+  # KEYWORD - Từ khóa trong tên BMT (OR với whitelist)
+  investor_keywords: []
+    # Ví dụ:
+    - "Viễn thông"
+    - "Viettel"
+    - "Mobifone"
+    - "Ủy ban"
+    - "Sở xây dựng"
+
 # ============================================================
 # GOOGLE SHEET
 # ============================================================
