@@ -393,6 +393,19 @@ class TenderScraper:
 # 🎯 FILTER (đọc từ config.yaml)
 # ============================================================
 
+def normalize_text(text: str) -> str:
+    """Normalize text để so sánh: lowercase + bỏ dấu tiếng Việt."""
+    if not text:
+        return ""
+    import unicodedata
+    text = text.lower()
+    # Bỏ dấu tiếng Việt
+    text = unicodedata.normalize('NFD', text)
+    text = ''.join(c for c in text if unicodedata.category(c) != 'Mn')
+    text = text.replace('đ', 'd').replace('Đ', 'd')
+    return text
+
+
 def passes_filter(t):
     f = CONFIG["filters"]
     target_provinces = CONFIG.get("provinces", [])
@@ -427,7 +440,7 @@ def passes_filter(t):
     if f["domestic_only"] and not t["is_domestic"]:
         return False, "Nước ngoài"
 
-    # Keywords
+    # Keywords trong tên gói thầu
     name_lower = t["bid_name"].lower()
     if f["keywords_must_have"]:
         if not any(kw.lower() in name_lower for kw in f["keywords_must_have"]):
@@ -436,6 +449,49 @@ def passes_filter(t):
         for kw in f["keywords_exclude"]:
             if kw.lower() in name_lower:
                 return False, f"Có TK loại trừ: '{kw}'"
+
+    # ===========================================================
+    # FILTER BÊN MỜI THẦU - Logic OR linh hoạt
+    # 
+    # ① Blacklist: luôn loại trừ (AND)
+    # ② Whitelist HOẶC Keyword: chỉ cần khớp 1 trong 2 (OR)
+    # ===========================================================
+    investor_name = t.get("investor_name", "")
+    investor_normalized = normalize_text(investor_name)
+
+    # ① BLACKLIST - Luôn loại trừ (AND)
+    investors_exclude = f.get("investors_exclude") or []
+    if investors_exclude:
+        for blacklist_item in investors_exclude:
+            if normalize_text(blacklist_item) in investor_normalized:
+                return False, f"BMT bị loại trừ: '{blacklist_item}'"
+
+    # ② WHITELIST + KEYWORD - OR logic
+    investors_must_have = f.get("investors_must_have") or []
+    investor_keywords = f.get("investor_keywords") or []
+    
+    # Chỉ áp dụng OR check khi có ÍT NHẤT 1 list được điền
+    if investors_must_have or investor_keywords:
+        match_whitelist = False
+        match_keyword = False
+        
+        # Check whitelist
+        if investors_must_have:
+            for whitelist_item in investors_must_have:
+                if normalize_text(whitelist_item) in investor_normalized:
+                    match_whitelist = True
+                    break
+        
+        # Check keyword
+        if investor_keywords:
+            for kw in investor_keywords:
+                if normalize_text(kw) in investor_normalized:
+                    match_keyword = True
+                    break
+        
+        # OR logic: chỉ cần khớp 1 trong 2 là OK
+        if not (match_whitelist or match_keyword):
+            return False, f"BMT không khớp WL/keyword ({investor_name[:40]})"
 
     return True, "OK"
 
@@ -576,6 +632,9 @@ def upload_to_gsheet():
         # Setup các tab phụ (formula tự pull data)
         setup_tracking_tab(sh, sheet_name)
         setup_deadline_tab(sh, sheet_name)
+        
+        # Setup tab "Cấu hình" (chỉ tạo nếu chưa có, không ghi đè khi user đã chỉnh)
+        setup_config_tab(sh)
         
         sheet_url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
         print(f"✅ Đã upload {len(rows)} gói")
@@ -1101,6 +1160,416 @@ def setup_deadline_tab(sh, main_sheet_name):
 
 
 # ============================================================
+# ⚙️ TAB CẤU HÌNH (CONFIG OVERRIDE FROM SHEET)
+# ============================================================
+
+CONFIG_TAB_NAME = "⚙️ Cấu hình"
+
+
+def setup_config_tab(sh):
+    """Tạo Tab Cấu hình lần đầu (nếu chưa có).
+    
+    Sau khi tạo, KHÔNG ghi đè data nếu user đã edit.
+    Chỉ điền giá trị từ config.yaml cho lần đầu.
+    """
+    import gspread
+    
+    try:
+        ws = sh.worksheet(CONFIG_TAB_NAME)
+        # Tab đã tồn tại - KHÔNG ghi đè
+        print(f"  ℹ️ Tab '{CONFIG_TAB_NAME}' đã tồn tại - giữ nguyên")
+        return
+    except gspread.WorksheetNotFound:
+        pass
+    
+    # Tab chưa có - tạo mới và điền giá trị mặc định từ YAML
+    print(f"  🆕 Tạo Tab '{CONFIG_TAB_NAME}' lần đầu")
+    ws = sh.add_worksheet(title=CONFIG_TAB_NAME, rows=60, cols=3)
+    
+    f = CONFIG.get("filters", {})
+    provinces = CONFIG.get("provinces", [])
+    
+    # Đảm bảo có ít nhất 5 ô tỉnh
+    while len(provinces) < 5:
+        provinces.append("")
+    
+    # Layout tab
+    data = [
+        # Header chính
+        ["⚙️ CẤU HÌNH BỘ LỌC", "", ""],
+        ["Cột B chứa giá trị - chỉnh ở đây, áp dụng vào lần chạy tiếp theo", "", ""],
+        ["", "", ""],
+        
+        # Section: Phạm vi
+        ["📅 PHẠM VI", "", ""],
+        ["Số ngày quét gần nhất", CONFIG.get("days_back", 1), ""],
+        ["", "", ""],
+        
+        # Section: Giá
+        ["💰 GIÁ", "", ""],
+        ["Giá tối thiểu (VNĐ)", f.get("price_min", 300_000_000), ""],
+        ["Giá tối đa (VNĐ)", f.get("price_max", 5_000_000_000), ""],
+        ["", "", ""],
+        
+        # Section: Tỉnh
+        ["📍 TỈNH (để trống = quét toàn quốc)", "", ""],
+        ["Tỉnh 1", provinces[0], ""],
+        ["Tỉnh 2", provinces[1], ""],
+        ["Tỉnh 3", provinces[2], ""],
+        ["Tỉnh 4", provinces[3], ""],
+        ["Tỉnh 5", provinces[4], ""],
+        ["", "", ""],
+        
+        # Section: Lĩnh vực (checkbox)
+        ["📂 LĨNH VỰC", "", ""],
+        ["Tư vấn (TV)", "TV" in f.get("fields", []), ""],
+        ["Xây lắp (XL)", "XL" in f.get("fields", []), ""],
+        ["Hàng hóa (HH)", "HH" in f.get("fields", []), ""],
+        ["Phi tư vấn (PTV)", "PTV" in f.get("fields", []), ""],
+        ["Hỗn hợp (HHXL)", "HHXL" in f.get("fields", []), ""],
+        ["", "", ""],
+        
+        # Section: Hình thức (checkbox)
+        ["🏷 HÌNH THỨC", "", ""],
+        ["Loại trừ Chỉ định thầu (CDT)", "CDT" in f.get("exclude_bid_forms", []), ""],
+        ["Chỉ gói trong nước", f.get("domestic_only", True), ""],
+        ["", "", ""],
+        
+        # Section: Từ khóa tên gói
+        ["🔍 TỪ KHÓA TÊN GÓI (cách nhau bằng dấu phẩy)", "", ""],
+        ["Bắt buộc", ", ".join(f.get("keywords_must_have", [])), ""],
+        ["Loại trừ", ", ".join(f.get("keywords_exclude", [])), ""],
+        ["", "", ""],
+        
+        # Section: BMT
+        ["🏢 BÊN MỜI THẦU (cách nhau bằng dấu phẩy)", "", ""],
+        ["Blacklist (luôn loại)", ", ".join(f.get("investors_exclude", []) or []), ""],
+        ["Whitelist BMT cụ thể", ", ".join(f.get("investors_must_have", []) or []), ""],
+        ["Từ khóa tên BMT", ", ".join(f.get("investor_keywords", []) or []), ""],
+    ]
+    
+    ws.update(values=data, range_name='A1', value_input_option='USER_ENTERED')
+    
+    # Format các section header (background tím)
+    section_rows = [1, 4, 7, 11, 18, 25, 29, 33]  # Hàng các section title
+    requests_batch = []
+    
+    # Header chính (hàng 1) - background tím đậm, chữ trắng
+    requests_batch.append({
+        "repeatCell": {
+            "range": {
+                "sheetId": ws.id,
+                "startRowIndex": 0, "endRowIndex": 1,
+                "startColumnIndex": 0, "endColumnIndex": 3,
+            },
+            "cell": {
+                "userEnteredFormat": {
+                    "backgroundColor": {"red": 0.30, "green": 0.20, "blue": 0.55},
+                    "textFormat": {
+                        "foregroundColor": {"red": 1, "green": 1, "blue": 1},
+                        "bold": True,
+                        "fontSize": 14
+                    },
+                    "horizontalAlignment": "CENTER",
+                    "verticalAlignment": "MIDDLE",
+                }
+            },
+            "fields": "userEnteredFormat"
+        }
+    })
+    
+    # Hàng mô tả (hàng 2) - chữ xám
+    requests_batch.append({
+        "repeatCell": {
+            "range": {
+                "sheetId": ws.id,
+                "startRowIndex": 1, "endRowIndex": 2,
+                "startColumnIndex": 0, "endColumnIndex": 3,
+            },
+            "cell": {
+                "userEnteredFormat": {
+                    "textFormat": {
+                        "foregroundColor": {"red": 0.5, "green": 0.5, "blue": 0.5},
+                        "italic": True
+                    },
+                }
+            },
+            "fields": "userEnteredFormat"
+        }
+    })
+    
+    # Section titles (background xanh nhạt, bold)
+    for row_idx in [3, 6, 10, 17, 24, 28, 32]:  # 0-indexed
+        requests_batch.append({
+            "repeatCell": {
+                "range": {
+                    "sheetId": ws.id,
+                    "startRowIndex": row_idx, "endRowIndex": row_idx + 1,
+                    "startColumnIndex": 0, "endColumnIndex": 3,
+                },
+                "cell": {
+                    "userEnteredFormat": {
+                        "backgroundColor": {"red": 0.85, "green": 0.92, "blue": 0.98},
+                        "textFormat": {
+                            "bold": True,
+                            "fontSize": 11
+                        },
+                    }
+                },
+                "fields": "userEnteredFormat"
+            }
+        })
+    
+    # Merge hàng 1-2 (header + mô tả) qua 3 cột
+    requests_batch.append({
+        "mergeCells": {
+            "range": {
+                "sheetId": ws.id,
+                "startRowIndex": 0, "endRowIndex": 1,
+                "startColumnIndex": 0, "endColumnIndex": 3,
+            },
+            "mergeType": "MERGE_ALL"
+        }
+    })
+    requests_batch.append({
+        "mergeCells": {
+            "range": {
+                "sheetId": ws.id,
+                "startRowIndex": 1, "endRowIndex": 2,
+                "startColumnIndex": 0, "endColumnIndex": 3,
+            },
+            "mergeType": "MERGE_ALL"
+        }
+    })
+    
+    # Set column widths
+    requests_batch.extend([
+        {
+            "updateDimensionProperties": {
+                "range": {"sheetId": ws.id, "dimension": "COLUMNS",
+                          "startIndex": 0, "endIndex": 1},
+                "properties": {"pixelSize": 320},
+                "fields": "pixelSize",
+            }
+        },
+        {
+            "updateDimensionProperties": {
+                "range": {"sheetId": ws.id, "dimension": "COLUMNS",
+                          "startIndex": 1, "endIndex": 2},
+                "properties": {"pixelSize": 400},
+                "fields": "pixelSize",
+            }
+        },
+    ])
+    
+    # CHECKBOX cho lĩnh vực (hàng 19-23, cột B)
+    # CHECKBOX cho hình thức (hàng 26-27, cột B)
+    checkbox_rows = [
+        (18, 23),  # Lĩnh vực: TV, XL, HH, PTV, HHXL (0-indexed)
+        (25, 27),  # Hình thức: exclude CDT, domestic
+    ]
+    for start, end in checkbox_rows:
+        requests_batch.append({
+            "setDataValidation": {
+                "range": {
+                    "sheetId": ws.id,
+                    "startRowIndex": start, "endRowIndex": end,
+                    "startColumnIndex": 1, "endColumnIndex": 2,
+                },
+                "rule": {
+                    "condition": {"type": "BOOLEAN"},
+                    "strict": True
+                }
+            }
+        })
+    
+    # Format số cho cột giá (hàng 8-9)
+    requests_batch.append({
+        "repeatCell": {
+            "range": {
+                "sheetId": ws.id,
+                "startRowIndex": 7, "endRowIndex": 9,
+                "startColumnIndex": 1, "endColumnIndex": 2,
+            },
+            "cell": {
+                "userEnteredFormat": {
+                    "numberFormat": {"type": "NUMBER", "pattern": "#,##0"}
+                }
+            },
+            "fields": "userEnteredFormat.numberFormat"
+        }
+    })
+    
+    # Freeze 1 hàng đầu
+    requests_batch.append({
+        "updateSheetProperties": {
+            "properties": {
+                "sheetId": ws.id,
+                "gridProperties": {"frozenRowCount": 1}
+            },
+            "fields": "gridProperties.frozenRowCount"
+        }
+    })
+    
+    try:
+        sh.batch_update({"requests": requests_batch})
+        print(f"  ✅ Tab '{CONFIG_TAB_NAME}' đã được tạo - bạn có thể chỉnh trên Sheet")
+    except Exception as e:
+        print(f"  ⚠️ Format Tab Cấu hình lỗi: {str(e)[:100]}")
+
+
+def read_config_from_sheet(sh):
+    """Đọc cấu hình từ Tab Cấu hình trên Sheet, override config.yaml.
+    
+    Logic: config.yaml là baseline. Nếu Sheet có giá trị khác, dùng Sheet.
+    Nếu Sheet rỗng hoặc lỗi, fallback YAML.
+    """
+    import gspread
+    
+    try:
+        ws = sh.worksheet(CONFIG_TAB_NAME)
+    except gspread.WorksheetNotFound:
+        print("  ℹ️ Chưa có Tab Cấu hình - dùng config.yaml")
+        return None  # Không có override, dùng YAML
+    
+    try:
+        # Đọc toàn bộ cột B (giá trị)
+        col_b = ws.col_values(2)  # cột thứ 2 (B)
+    except Exception as e:
+        print(f"  ⚠️ Không đọc được Tab Cấu hình: {e}")
+        return None
+    
+    # Mapping vị trí (0-indexed của cột B):
+    # Row 1 (index 0): header → bỏ qua
+    # Row 2 (index 1): mô tả → bỏ qua
+    # Row 4 (index 3): "📅 PHẠM VI" → bỏ qua
+    # Row 5 (index 4): days_back ← LẤY
+    # Row 6 (index 5): rỗng
+    # Row 7 (index 6): "💰 GIÁ" → bỏ qua
+    # Row 8 (index 7): price_min ← LẤY
+    # Row 9 (index 8): price_max ← LẤY
+    # ...
+    
+    def safe_get(idx, default=""):
+        if idx < len(col_b):
+            return col_b[idx].strip()
+        return default
+    
+    def parse_int(val, default):
+        try:
+            # Xử lý cả số có dấu phẩy (1,000,000)
+            cleaned = str(val).replace(",", "").replace(".", "").strip()
+            return int(cleaned) if cleaned else default
+        except (ValueError, TypeError):
+            return default
+    
+    def parse_bool(val):
+        return str(val).upper() in ["TRUE", "1", "YES", "✓"]
+    
+    def parse_list(val):
+        if not val:
+            return []
+        return [item.strip() for item in str(val).split(",") if item.strip()]
+    
+    # Đọc giá trị
+    overrides = {}
+    
+    # days_back (row index 4)
+    days_back = parse_int(safe_get(4), CONFIG.get("days_back", 1))
+    overrides["days_back"] = days_back
+    
+    # price (row index 7, 8)
+    price_min = parse_int(safe_get(7), CONFIG["filters"].get("price_min"))
+    price_max = parse_int(safe_get(8), CONFIG["filters"].get("price_max"))
+    
+    # provinces (row index 11-15: Tỉnh 1-5)
+    provinces = []
+    for i in range(11, 16):
+        prov = safe_get(i)
+        if prov:
+            provinces.append(prov)
+    overrides["provinces"] = provinces
+    
+    # fields (row index 18-22: TV, XL, HH, PTV, HHXL)
+    field_codes = ["TV", "XL", "HH", "PTV", "HHXL"]
+    fields = []
+    for i, code in enumerate(field_codes):
+        if parse_bool(safe_get(18 + i)):
+            fields.append(code)
+    
+    # exclude_bid_forms (row index 25)
+    exclude_bid_forms = []
+    if parse_bool(safe_get(25)):
+        exclude_bid_forms.append("CDT")
+    
+    # domestic_only (row index 26)
+    domestic_only = parse_bool(safe_get(26))
+    
+    # keywords (row index 29, 30)
+    keywords_must_have = parse_list(safe_get(29))
+    keywords_exclude = parse_list(safe_get(30))
+    
+    # BMT (row index 33, 34, 35)
+    investors_exclude = parse_list(safe_get(33))
+    investors_must_have = parse_list(safe_get(34))
+    investor_keywords = parse_list(safe_get(35))
+    
+    # Build filters override
+    overrides["filters"] = {
+        "price_min": price_min,
+        "price_max": price_max,
+        "fields": fields if fields else CONFIG["filters"]["fields"],
+        "exclude_bid_forms": exclude_bid_forms,
+        "domestic_only": domestic_only,
+        "keywords_must_have": keywords_must_have if keywords_must_have else CONFIG["filters"].get("keywords_must_have", []),
+        "keywords_exclude": keywords_exclude if keywords_exclude else CONFIG["filters"].get("keywords_exclude", []),
+        "investors_exclude": investors_exclude,
+        "investors_must_have": investors_must_have,
+        "investor_keywords": investor_keywords,
+    }
+    
+    print(f"  ✅ Đã đọc cấu hình từ Tab '{CONFIG_TAB_NAME}'")
+    return overrides
+
+
+def apply_sheet_config_if_available():
+    """Đọc Tab Cấu hình và override CONFIG global nếu có."""
+    global CONFIG
+    
+    gs_config = CONFIG.get("google_sheet", {})
+    spreadsheet_id = gs_config.get("spreadsheet_id", "")
+    
+    if not spreadsheet_id or "PASTE" in spreadsheet_id:
+        return  # Không có Sheet ID, bỏ qua
+    
+    creds_file = "credentials.json"
+    if not os.path.exists(creds_file):
+        return  # Không có credentials, bỏ qua
+    
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+        
+        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+        creds = Credentials.from_service_account_file(creds_file, scopes=scopes)
+        client = gspread.authorize(creds)
+        sh = client.open_by_key(spreadsheet_id)
+        
+        overrides = read_config_from_sheet(sh)
+        if overrides:
+            # Merge: Sheet override YAML
+            if "days_back" in overrides:
+                CONFIG["days_back"] = overrides["days_back"]
+            if "provinces" in overrides:
+                CONFIG["provinces"] = overrides["provinces"]
+            if "filters" in overrides:
+                CONFIG["filters"].update(overrides["filters"])
+    except Exception as e:
+        print(f"  ⚠️ Không thể load config từ Sheet: {str(e)[:100]}")
+        print(f"     → Dùng config.yaml")
+
+
+# ============================================================
 # 🚀 MAIN
 # ============================================================
 
@@ -1108,12 +1577,25 @@ def run():
     print(f"\n{'='*70}")
     print(f"🚀 BẮT ĐẦU QUÉT - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"{'='*70}")
+    
+    # Bước đầu: Đọc cấu hình từ Tab "⚙️ Cấu hình" nếu có (override config.yaml)
+    print("⚙️ Đang load cấu hình...")
+    apply_sheet_config_if_available()
+    
     print(f"💻 Platform: {platform.system()}")
     print(f"📅 Ngày: {CONFIG.get('days_back', 1)} ngày gần nhất")
     print(f"📍 Tỉnh: {', '.join(CONFIG.get('provinces', ['Toàn quốc']))}")
     f = CONFIG["filters"]
     print(f"💰 Giá: {f['price_min']:,} - {f['price_max']:,} VNĐ")
     print(f"📂 Lĩnh vực: {[INVEST_FIELDS.get(c, c) for c in f['fields']]}")
+    
+    # Hiển thị filter BMT nếu có
+    if f.get("investors_must_have"):
+        print(f"🏢 BMT whitelist: {f['investors_must_have']}")
+    if f.get("investors_exclude"):
+        print(f"🚫 BMT blacklist: {f['investors_exclude']}")
+    if f.get("investor_keywords"):
+        print(f"🔍 BMT keywords: {f['investor_keywords']}")
     print()
 
     conn = init_db()
