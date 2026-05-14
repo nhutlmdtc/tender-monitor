@@ -29,6 +29,9 @@ filters:
   fields:
     - "TV"
     - "XL"
+    - "HH"
+    - "PTV"
+    - "HHXL"
 
   # Hình thức loại trừ: CDT=Chỉ định thầu
   exclude_bid_forms:
