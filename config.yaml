@@ -1,31 +1,17 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Sửa file này để thay đổi bộ lọc - KHÔNG cần đụng code Python
+# Auto-generated from Google Sheet - 2026-05-17T13:51:58.673Z
 # ============================================================
 
-# Phạm vi quét (số ngày gần nhất)
 days_back: 7
 
-# ============================================================
-# 5 TỈNH QUAN TÂM
-# Để rỗng [] = quét toàn quốc
-# Có thể thêm/bớt tỉnh tùy ý
-# ============================================================
 provinces:
-  - "An Giang"
   - "Đồng Tháp"
-  - "Vĩnh Long"
-  - "Đồng Nai"
 
-# ============================================================
-# BỘ LỌC GÓI THẦU
-# ============================================================
 filters:
-  # Khoảng giá (VNĐ)
-  price_min: 300_000_000      # 300 triệu
-  price_max: 5_000_000_000    # 5 tỷ
+  price_min: 300000000
+  price_max: 5000000000
 
-  # Lĩnh vực: TV=Tư vấn, XL=Xây lắp, HH=Hàng hóa, PTV=Phi tư vấn, HHXL=Hỗn hợp
   fields:
     - "TV"
     - "XL"
@@ -33,19 +19,11 @@ filters:
     - "PTV"
     - "HHXL"
 
-  # Hình thức loại trừ: CDT=Chỉ định thầu
   exclude_bid_forms:
     - "CDT"
 
-  # Chỉ gói trong nước
   domestic_only: true
 
-  # ----------------------------------------------------------
-  # TỪ KHÓA TRONG TÊN GÓI THẦU
-  # ----------------------------------------------------------
-
-  # Từ khóa BẮT BUỘC chứa (gói phải có ít nhất 1 từ)
-  # Để rỗng [] = không lọc theo từ khóa
   keywords_must_have:
     - "xây dựng"
     - "xây lắp"
@@ -62,7 +40,6 @@ filters:
     - "xây mới"
     - "giám sát thi công"
 
-  # Từ khóa LOẠI TRỪ (gói chứa từ này sẽ bị bỏ qua)
   keywords_exclude:
     - "thuốc"
     - "vắc xin"
@@ -72,53 +49,10 @@ filters:
     - "hóa chất"
     - "sinh phẩm"
 
-  # ============================================================
-  # BỘ LỌC BÊN MỜI THẦU - Logic OR linh hoạt
-  #
-  # 📋 CÁCH HOẠT ĐỘNG:
-  #
-  # ① BLACKLIST (investors_exclude) - Luôn áp dụng
-  #    → BMT trong list này SẼ BỊ LOẠI TRỪ
-  #
-  # ② WHITELIST + KEYWORD (OR logic) - Kết hợp linh hoạt
-  #    → Gói PASS nếu khớp investors_must_have HOẶC investor_keywords
-  #    → Nếu CẢ 2 đều rỗng = không lọc theo BMT (lấy tất cả)
-  #
-  # 💡 LƯU Ý:
-  # - Code tự động bỏ dấu + không phân biệt hoa thường
-  # - So sánh CHỨA: "Sở Xây dựng" sẽ match "Sở Xây dựng An Giang"
-  #
-  # 🎯 VÍ DỤ:
-  #
-  # Use case 1: Chỉ blacklist (loại bỏ vài BMT)
-  #   investors_exclude: ["Bộ Quốc phòng"]
-  #   investors_must_have: []
-  #   investor_keywords: []
-  #   → Lấy hết, chỉ loại Bộ Quốc phòng
-  #
-  # Use case 2: Chỉ keyword (trường + bệnh viện)
-  #   investors_exclude: []
-  #   investors_must_have: []
-  #   investor_keywords: ["trường", "bệnh viện"]
-  #   → Chỉ lấy gói của trường học, bệnh viện
-  #
-  # Use case 3: Whitelist cụ thể + keyword bao quát
-  #   investors_exclude: ["Quân đội"]
-  #   investors_must_have: ["Sở Xây dựng An Giang"]
-  #   investor_keywords: ["trường", "bệnh viện"]
-  #   → Lấy gói của: Sở XD An Giang HOẶC trường HOẶC bệnh viện
-  #     (loại trừ Quân đội)
-  # ============================================================
+  investors_exclude:
+    []
 
-  # BLACKLIST - Luôn áp dụng, BMT trong list này SẼ BỊ LOẠI TRỪ
-  investors_exclude: []
-    # Ví dụ:
-    # - "Bộ Quốc phòng"
-    # - "Công an"
-
-  # WHITELIST - Tên BMT cụ thể muốn theo dõi (OR với keyword)
   investors_must_have:
-    # Ví dụ:
     - "Viễn thông Đồng Tháp"
     - "Viễn thông Vĩnh Long"
     - "Viễn thông An Giang"
@@ -130,31 +64,25 @@ filters:
     - "Mobifone Đồng Tháp"
     - "Mobifone Vĩnh Long"
     - "Mobifone An Giang"
- 
-  # KEYWORD - Từ khóa trong tên BMT (OR với whitelist)
+
   investor_keywords:
-    # Ví dụ:
     - "Viễn thông"
     - "Viettel"
     - "Mobifone"
     - "Ủy ban"
     - "Sở xây dựng"
 
-# ============================================================
-# GOOGLE SHEET
-# ============================================================
 google_sheet:
-  # Spreadsheet ID lấy từ URL Google Sheet
   spreadsheet_id: "1SRSR-KxwkRO7cfGd9AgQlHIUtwfHnBNNpemh36VNTKU"
-
-  # Tên sheet con (sẽ tự tạo nếu chưa có)
   sheet_name: "Gói thầu"
-
-  # Tự động upload sau khi quét xong
   auto_upload: true
 
-# ============================================================
-# DATABASE
-# ============================================================
+cleanup:
+  enabled: true
+  delete_after_days: 7
+  preserve_statuses:
+    - "Đã nộp"
+    - "Đã trúng"
+
 database:
   path: "tenders.db"
