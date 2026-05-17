@@ -1,12 +1,12 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-05-17T13:51:58.673Z
+# Auto-generated from Google Sheet - 2026-05-17T14:12:04.777Z
 # ============================================================
 
 days_back: 7
 
 provinces:
-  - "Đồng Tháp"
+  - "Vĩnh Long"
 
 filters:
   price_min: 300000000
