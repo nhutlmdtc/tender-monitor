@@ -658,11 +658,43 @@ def upload_to_gsheet():
 
 
 def upload_main_tab(sh, sheet_name, rows):
-    """Tab 1: Tất cả gói thầu - 16 cột chi tiết"""
+    """Tab 1: Tất cả gói thầu - 16 cột chi tiết
+    
+    GIỮ LẠI các cột user edit (Trạng thái, Ghi chú, Ưu tiên, Phương thức, Quy trình)
+    bằng cách đọc Sheet hiện tại TRƯỚC khi clear.
+    """
     import gspread
+    
+    # ============================================================
+    # 🔒 BƯỚC 1: BACKUP các cột user edit (Trạng thái, Ghi chú, ...)
+    # ============================================================
+    user_edits = {}  # {notify_no: {status, note, priority, method, process}}
     
     try:
         ws = sh.worksheet(sheet_name)
+        # Đọc toàn bộ data hiện tại để backup user edits
+        all_values = ws.get_all_values()
+        
+        if len(all_values) > 1:  # Có data (không chỉ header)
+            for row in all_values[1:]:  # Skip header
+                if not row or len(row) < 1:
+                    continue
+                notify_no = row[0].strip() if row[0] else ""
+                if not notify_no:
+                    continue
+                
+                # Backup 5 cột user edit
+                user_edits[notify_no] = {
+                    "status":   row[10].strip() if len(row) > 10 and row[10] else "",  # K
+                    "note":     row[11].strip() if len(row) > 11 and row[11] else "",  # L
+                    "priority": row[13].strip() if len(row) > 13 and row[13] else "",  # N
+                    "method":   row[14].strip() if len(row) > 14 and row[14] else "",  # O
+                    "process":  row[15].strip() if len(row) > 15 and row[15] else "",  # P
+                }
+        
+        if user_edits:
+            print(f"  💾 Backup user edits cho {len(user_edits)} gói")
+        
         ws.clear()
     except gspread.WorksheetNotFound:
         ws = sh.add_worksheet(title=sheet_name, rows=2000, cols=20)
@@ -675,9 +707,13 @@ def upload_main_tab(sh, sheet_name, rows):
         "Ưu tiên", "Phương thức", "Quy trình"
     ]
 
-    # Build data
+    # ============================================================
+    # 🔄 BƯỚC 2: Build data, RESTORE user edits nếu có
+    # ============================================================
     today_str = datetime.now().strftime("%Y-%m-%d")
     data = [headers]
+    restored_count = 0
+    
     for row in rows:
         notify_no = row[0]
         # Build tender dict từ row để pass vào detail_url
@@ -698,7 +734,7 @@ def upload_main_tab(sh, sheet_name, rows):
         
         # Format hạn nộp - parse từ ISO sang Date object Python rồi tính sẵn ngày còn lại
         # Tránh phụ thuộc Google Sheet locale parse text date
-        close_date_str = row[7][:10] if row[7] else ""  # "2026-05-15"
+        close_date_str = row[7][:10] if row[7] else ""
         public_date_str = row[8][:10] if row[8] else ""
         
         # Tính số ngày còn lại bằng Python (không dùng formula)
@@ -711,6 +747,17 @@ def upload_main_tab(sh, sheet_name, rows):
             except Exception:
                 days_left = ""
         
+        # 🔒 RESTORE user edits (nếu gói này đã có trên Sheet)
+        prev = user_edits.get(notify_no, {})
+        status   = prev.get("status")   or "Mới"   # Default "Mới" cho gói mới
+        note     = prev.get("note")     or ""
+        priority = prev.get("priority") or ""
+        method   = prev.get("method")   or ""
+        process  = prev.get("process")  or ""
+        
+        if prev:
+            restored_count += 1
+        
         data.append([
             row[0],            # A: Mã TBMT
             row[1],            # B: Tên
@@ -719,16 +766,19 @@ def upload_main_tab(sh, sheet_name, rows):
             row[4],            # E: Hình thức
             row[5],            # F: Lĩnh vực
             row[6],            # G: Tỉnh
-            close_date_str,    # H: Hạn nộp (yyyy-mm-dd, sẽ được Sheet auto-detect là DATE)
+            close_date_str,    # H: Hạn nộp
             public_date_str,   # I: Ngày đăng
             link_formula,      # J: Link
-            "Mới",             # K: Trạng thái
-            "",                # L: Ghi chú
-            days_left,         # M: Ngày còn lại (số nguyên, tính sẵn)
-            "",                # N: Ưu tiên
-            "",                # O: Phương thức
-            "",                # P: Quy trình
+            status,            # K: Trạng thái (✅ RESTORED)
+            note,              # L: Ghi chú (✅ RESTORED)
+            days_left,         # M: Ngày còn lại
+            priority,          # N: Ưu tiên (✅ RESTORED)
+            method,            # O: Phương thức (✅ RESTORED)
+            process,           # P: Quy trình (✅ RESTORED)
         ])
+    
+    if restored_count > 0:
+        print(f"  ✅ Khôi phục {restored_count} gói có trạng thái cũ")
 
     # Upload data
     ws.update(values=data, range_name='A1', value_input_option='USER_ENTERED')
