@@ -26,7 +26,16 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 def load_config(config_path: str = "config.yaml") -> dict:
     with open(config_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        config = yaml.safe_load(f)
+    
+    # Set default cho cleanup nếu chưa có
+    if "cleanup" not in config:
+        config["cleanup"] = {
+            "enabled": True,
+            "delete_after_days": 7,
+            "preserve_statuses": ["Đã nộp", "Đã trúng"],
+        }
+    return config
 
 
 CONFIG = load_config()
@@ -1211,13 +1220,13 @@ def setup_config_tab(sh):
         ["Giá tối đa (VNĐ)", f.get("price_max", 5_000_000_000), ""],
         ["", "", ""],
         
-        # Section: Tỉnh
-        ["📍 TỈNH (để trống = quét toàn quốc)", "", ""],
-        ["Tỉnh 1", provinces[0], ""],
-        ["Tỉnh 2", provinces[1], ""],
-        ["Tỉnh 3", provinces[2], ""],
-        ["Tỉnh 4", provinces[3], ""],
-        ["Tỉnh 5", provinces[4], ""],
+        # Section: Tỉnh - gộp 1 ô, cách nhau dấu phẩy (linh hoạt thêm/bớt)
+        ["📍 TỈNH (cách nhau bằng dấu phẩy, để trống = quét toàn quốc)", "", ""],
+        ["Danh sách tỉnh", ", ".join(CONFIG.get("provinces", [])), ""],
+        ["", "", ""],
+        ["", "", ""],
+        ["", "", ""],
+        ["", "", ""],
         ["", "", ""],
         
         # Section: Lĩnh vực (checkbox)
@@ -1482,12 +1491,8 @@ def read_config_from_sheet(sh):
     price_min = parse_int(safe_get(7), CONFIG["filters"].get("price_min"))
     price_max = parse_int(safe_get(8), CONFIG["filters"].get("price_max"))
     
-    # provinces (row index 11-15: Tỉnh 1-5)
-    provinces = []
-    for i in range(11, 16):
-        prov = safe_get(i)
-        if prov:
-            provinces.append(prov)
+    # provinces (row index 11: Danh sách tỉnh - cách nhau bằng dấu phẩy)
+    provinces = parse_list(safe_get(11))
     overrides["provinces"] = provinces
     
     # fields (row index 18-22: TV, XL, HH, PTV, HHXL)
@@ -1636,6 +1641,21 @@ def run():
     print(f"   ❌ Bị loại:  {refilter_stats['now_fail']:5d} gói")
     print(f"   🔄 Đã đổi:   {refilter_stats['changed']:5d} gói (so với lần trước)")
 
+    # ============================================================
+    # 🗑️ CLEANUP - Xóa gói đã đóng quá N ngày
+    # (Giữ lại gói "Đã nộp" và "Đã trúng")
+    # ============================================================
+    cleanup_cfg = CONFIG.get("cleanup", {})
+    if cleanup_cfg.get("enabled", True):
+        delete_after = cleanup_cfg.get("delete_after_days", 7)
+        preserve_statuses = cleanup_cfg.get("preserve_statuses", ["Đã nộp", "Đã trúng"])
+        print()
+        print(f"🗑️ Cleanup gói đã đóng > {delete_after} ngày...")
+        print(f"   (Giữ lại trạng thái: {', '.join(preserve_statuses)})")
+        cleanup_stats = cleanup_old_tenders(conn)
+        print(f"   🗑️ Đã xóa:    {cleanup_stats['deleted']:5d} gói")
+        print(f"   💎 Giữ lại:   {cleanup_stats['preserved']:5d} gói (status quan trọng)")
+
     print(f"\n{'='*70}")
     print(f"✅ HOÀN TẤT QUÉT")
     print(f"{'='*70}")
@@ -1720,6 +1740,126 @@ def refilter_all_db(conn):
         conn.commit()
     
     return stats
+
+
+def cleanup_old_tenders(conn):
+    """Xóa vĩnh viễn các gói thầu đã đóng quá N ngày (mặc định 7).
+    
+    GIỮ LẠI gói có status quan trọng:
+    - "Đã nộp" → đã nộp HSDT, cần track kết quả
+    - "Đã trúng" → đã trúng, lưu vĩnh viễn
+    
+    Đọc Sheet để lấy status (vì status do user edit, không lưu trong DB).
+    
+    AN TOÀN: Nếu không đọc được Sheet, SKIP cleanup để tránh mất gói quan trọng.
+    """
+    cleanup_cfg = CONFIG.get("cleanup", {})
+    
+    if not cleanup_cfg.get("enabled", True):
+        return {"deleted": 0, "preserved": 0, "skipped": 0}
+    
+    delete_after = cleanup_cfg.get("delete_after_days", 7)
+    preserve_statuses = cleanup_cfg.get("preserve_statuses", ["Đã nộp", "Đã trúng"])
+    
+    today = datetime.now().date()
+    cutoff_date_str = (today - timedelta(days=delete_after)).strftime("%Y-%m-%d")
+    
+    # Bước 1: Đọc status từ Google Sheet (vì DB không lưu status)
+    # Cấu trúc Sheet: cột A = Mã TBMT, cột K (index 10) = Trạng thái
+    sheet_statuses, read_ok = read_statuses_from_sheet()
+    
+    # ⚠️ AN TOÀN: Nếu đọc Sheet fail (read_ok=False), SKIP cleanup
+    # Tránh trường hợp xóa nhầm gói "Đã nộp" / "Đã trúng" vì không đọc được status
+    if not read_ok:
+        print("  ⚠️ Không đọc được Sheet → SKIP cleanup (để an toàn)")
+        return {"deleted": 0, "preserved": 0, "skipped": -1}
+    
+    # Bước 2: Tìm các gói đã đóng quá N ngày
+    cursor = conn.execute("""
+        SELECT notify_no, close_date
+        FROM tenders 
+        WHERE passed_filter=1
+          AND close_date != ''
+          AND substr(close_date, 1, 10) < ?
+    """, (cutoff_date_str,))
+    
+    candidates = cursor.fetchall()
+    
+    if not candidates:
+        return {"deleted": 0, "preserved": 0, "skipped": 0}
+    
+    stats = {"deleted": 0, "preserved": 0, "skipped": 0}
+    to_delete = []
+    
+    for row in candidates:
+        notify_no = row[0]
+        status = sheet_statuses.get(notify_no, "Mới")
+        
+        # Check preserve
+        if status in preserve_statuses:
+            stats["preserved"] += 1
+            print(f"  💎 Giữ lại: {notify_no} (Trạng thái: {status})")
+            continue
+        
+        # Đánh dấu xóa
+        to_delete.append(notify_no)
+        stats["deleted"] += 1
+    
+    # Batch delete
+    if to_delete:
+        placeholders = ",".join(["?"] * len(to_delete))
+        conn.execute(f"DELETE FROM tenders WHERE notify_no IN ({placeholders})", to_delete)
+        conn.commit()
+    
+    return stats
+
+
+def read_statuses_from_sheet():
+    """Đọc cột Trạng thái từ Tab 'Gói thầu' để biết user đã đánh dấu gì.
+    
+    Trả về tuple (statuses_dict, success_bool).
+    - statuses_dict: dict {notify_no: status}
+    - success_bool: True nếu đọc OK, False nếu lỗi
+    """
+    statuses = {}
+    
+    gs_config = CONFIG.get("google_sheet", {})
+    spreadsheet_id = gs_config.get("spreadsheet_id", "")
+    sheet_name = gs_config.get("sheet_name", "Gói thầu")
+    
+    if not spreadsheet_id or "PASTE" in spreadsheet_id:
+        return statuses, False
+    
+    creds_file = "credentials.json"
+    if not os.path.exists(creds_file):
+        return statuses, False
+    
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+        
+        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+        creds = Credentials.from_service_account_file(creds_file, scopes=scopes)
+        client = gspread.authorize(creds)
+        sh = client.open_by_key(spreadsheet_id)
+        ws = sh.worksheet(sheet_name)
+        
+        # Đọc cột A (notify_no) và cột K (status)
+        col_a = ws.col_values(1)
+        col_k = ws.col_values(11)
+        
+        # Bỏ qua header (dòng 1)
+        for i in range(1, min(len(col_a), len(col_k))):
+            notify_no = col_a[i].strip() if i < len(col_a) else ""
+            status = col_k[i].strip() if i < len(col_k) else ""
+            if notify_no and status:
+                statuses[notify_no] = status
+        
+        print(f"  ℹ️ Đã đọc {len(statuses)} trạng thái từ Sheet")
+        return statuses, True
+    except Exception as e:
+        print(f"  ⚠️ Không đọc được status từ Sheet: {str(e)[:100]}")
+        return statuses, False
 
 
 if __name__ == "__main__":
