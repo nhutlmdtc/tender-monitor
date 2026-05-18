@@ -1,6 +1,6 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-05-17T14:49:11.673Z
+# Auto-generated from Google Sheet - 2026-05-18T10:37:03.285Z
 # ============================================================
 
 days_back: 1
@@ -9,6 +9,8 @@ provinces:
   - "Vĩnh Long"
   - "Đồng Tháp"
   - "An Giang"
+  - "Thành phố Cần Thơ"
+  - "Tây Ninh"
 
 filters:
   price_min: 100000000
