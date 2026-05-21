@@ -645,6 +645,9 @@ def upload_to_gsheet():
         # Setup tab "Cấu hình" (chỉ tạo nếu chưa có, không ghi đè khi user đã chỉnh)
         setup_config_tab(sh)
         
+        # 📧 Track gói mới để Apps Script gửi email thông báo
+        track_new_packages_for_email(sh, rows)
+        
         sheet_url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
         print(f"✅ Đã upload {len(rows)} gói")
         print(f"🔗 {sheet_url}")
@@ -655,6 +658,129 @@ def upload_to_gsheet():
         import traceback
         traceback.print_exc()
         return False
+
+
+def track_new_packages_for_email(sh, all_rows):
+    """Ghi các gói mới vào Tab '📧 Email Queue' để Apps Script gửi email.
+    
+    Logic:
+    - Đọc Tab Queue hiện tại để biết notify_no nào đã được ghi
+    - Chỉ ghi gói chưa từng có trong Queue (= gói mới)
+    - Set sent_status = "pending" → Apps Script sẽ pick up và gửi
+    """
+    import gspread
+    
+    QUEUE_TAB = "📧 Email Queue"
+    
+    try:
+        # Bước 1: Lấy hoặc tạo Tab Queue
+        try:
+            ws = sh.worksheet(QUEUE_TAB)
+            existing_data = ws.get_all_values()
+        except gspread.WorksheetNotFound:
+            ws = sh.add_worksheet(title=QUEUE_TAB, rows=2000, cols=10)
+            # Init header
+            headers = [
+                "notify_no", "bid_name", "investor_name", "bid_price",
+                "invest_field", "prov_name", "close_date", "days_left",
+                "added_at", "sent_status"
+            ]
+            ws.update(values=[headers], range_name='A1')
+            ws.format("A1:J1", {
+                "backgroundColor": {"red": 0.18, "green": 0.33, "blue": 0.59},
+                "textFormat": {
+                    "foregroundColor": {"red": 1, "green": 1, "blue": 1},
+                    "bold": True
+                }
+            })
+            existing_data = [headers]
+        
+        # Bước 2: Lấy set các notify_no đã có trong Queue
+        existing_notify_nos = set()
+        if len(existing_data) > 1:
+            for row in existing_data[1:]:
+                if row and row[0]:
+                    existing_notify_nos.add(row[0].strip())
+        
+        # Bước 3: Tìm gói MỚI (chưa có trong Queue)
+        new_rows_for_queue = []
+        today = datetime.now().date()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        
+        for row in all_rows:
+            notify_no = row[0]
+            if notify_no in existing_notify_nos:
+                continue  # Đã có trong Queue, skip
+            
+            # Tính ngày còn lại
+            close_date_str = row[7][:10] if row[7] else ""
+            days_left = ""
+            if close_date_str:
+                try:
+                    close_date_obj = datetime.strptime(close_date_str, "%Y-%m-%d").date()
+                    days_left = (close_date_obj - today).days
+                except Exception:
+                    pass
+            
+            # Convert giá thành tỷ đồng cho dễ đọc
+            price_b = (row[3] or 0) / 1_000_000_000
+            price_str = f"{price_b:.2f} tỷ"
+            
+            new_rows_for_queue.append([
+                notify_no,
+                row[1] or "",      # bid_name
+                row[2] or "",      # investor_name
+                price_str,
+                row[5] or "",      # invest_field
+                row[6] or "",      # prov_name
+                close_date_str,
+                str(days_left) if days_left != "" else "",
+                now_str,
+                "pending"          # sent_status - Apps Script sẽ pick up
+            ])
+        
+        # Bước 4: Append vào Tab Queue
+        if new_rows_for_queue:
+            # Append vào cuối Tab
+            ws.append_rows(new_rows_for_queue, value_input_option='USER_ENTERED')
+            print(f"  📧 Thêm {len(new_rows_for_queue)} gói mới vào Email Queue")
+        else:
+            print(f"  📧 Không có gói mới cần thông báo email")
+        
+        # Bước 5: Dọn dẹp - xóa các row "sent" cũ hơn 30 ngày (giữ Queue gọn)
+        if len(existing_data) > 1:
+            cutoff_date = today - timedelta(days=30)
+            rows_to_keep = [existing_data[0]]  # Giữ header
+            
+            for row in existing_data[1:]:
+                if not row or not row[0]:
+                    continue
+                added_at_str = row[8] if len(row) > 8 else ""
+                sent_status = row[9] if len(row) > 9 else ""
+                
+                # Giữ row "pending" hoặc row "sent" trong vòng 30 ngày
+                keep = True
+                if sent_status == "sent" and added_at_str:
+                    try:
+                        added_date = datetime.strptime(added_at_str[:10], "%Y-%m-%d").date()
+                        if added_date < cutoff_date:
+                            keep = False
+                    except Exception:
+                        pass
+                
+                if keep:
+                    rows_to_keep.append(row)
+            
+            # Nếu có row bị xóa, rewrite Queue
+            if len(rows_to_keep) < len(existing_data):
+                ws.clear()
+                ws.update(values=rows_to_keep, range_name='A1', value_input_option='USER_ENTERED')
+                deleted_count = len(existing_data) - len(rows_to_keep)
+                print(f"  🗑️ Đã dọn {deleted_count} row Queue cũ (> 30 ngày)")
+    
+    except Exception as e:
+        # Không crash workflow nếu lỗi email queue
+        print(f"  ⚠️ Lỗi update Email Queue: {str(e)[:100]}")
 
 
 def upload_main_tab(sh, sheet_name, rows):
