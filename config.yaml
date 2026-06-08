@@ -1,9 +1,9 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-06-08T04:06:22.772Z
+# Auto-generated from Google Sheet - 2026-06-08T04:12:16.881Z
 # ============================================================
 
-days_back: 1
+days_back: 7
 
 provinces:
   - "Vĩnh Long"
