@@ -1,6 +1,6 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-05-22T06:48:40.910Z
+# Auto-generated from Google Sheet - 2026-06-08T03:53:56.963Z
 # ============================================================
 
 days_back: 1
@@ -11,6 +11,7 @@ provinces:
   - "An Giang"
   - "Thành phố Cần Thơ"
   - "Tây Ninh"
+  - "Đồng Nai"
 
 filters:
   price_min: 100000000
@@ -65,6 +66,7 @@ filters:
     - "Mobifone Đồng Tháp"
     - "Mobifone Vĩnh Long"
     - "Mobifone An Giang"
+    - "TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
 
   investor_keywords:
     - "Viễn thông"
@@ -72,6 +74,8 @@ filters:
     - "Mobifone"
     - "Ủy ban"
     - "Sở xây dựng"
+    - "Trung tâm phát triển quỹ đất"
+    - "TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
 
 google_sheet:
   spreadsheet_id: "1SRSR-KxwkRO7cfGd9AgQlHIUtwfHnBNNpemh36VNTKU"
