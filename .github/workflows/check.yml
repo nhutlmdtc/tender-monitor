@@ -1,0 +1,23 @@
+name: Check DB
+on: workflow_dispatch  # chạy thủ công
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Download DB artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tenders-db        # ← tên artifact đang dùng, xem lại workflow chính
+          path: .
+        continue-on-error: true   # không crash nếu chưa có artifact
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Run check
+        run: python check_cause.py
