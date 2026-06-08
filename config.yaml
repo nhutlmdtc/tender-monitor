@@ -1,6 +1,6 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-06-08T04:24:02.216Z
+# Auto-generated from Google Sheet - 2026-06-08T06:22:42.538Z
 # ============================================================
 
 days_back: 7
@@ -12,6 +12,9 @@ provinces:
   - "Thành phố Cần Thơ"
   - "Tây Ninh"
   - "Đồng Nai"
+  - "Tiền Giang"
+  - "Bến Tre"
+  - "Trà Vinh"
 
 filters:
   price_min: 100000000
@@ -66,7 +69,7 @@ filters:
     - "Viễn thông An Giang"
     - "Viễn thông Đồng Nai"
     - "Viễn thông Tây Ninh"
-    - "Viettel Đồng Tháp"
+    - "VIETTEL ĐỒNG THÁP"
     - "Viettel Vĩnh Long"
     - "Trung tâm hạ tầng mạng Miền Nam"
     - "Mobifone Đồng Tháp"
@@ -77,7 +80,7 @@ filters:
 
   investor_keywords:
     - "Viễn thông"
-    - "Viettel"
+    - "VIETTEL"
     - "Mobifone"
     - "Ủy ban"
     - "Sở xây dựng"
