@@ -1,6 +1,6 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-06-08T06:22:42.538Z
+# Auto-generated from Google Sheet - 2026-06-08T06:35:46.236Z
 # ============================================================
 
 days_back: 7
@@ -15,6 +15,7 @@ provinces:
   - "Tiền Giang"
   - "Bến Tre"
   - "Trà Vinh"
+  - "DONG THAP"
 
 filters:
   price_min: 100000000
