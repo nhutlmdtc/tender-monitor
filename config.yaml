@@ -1,6 +1,6 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-06-08T03:53:56.963Z
+# Auto-generated from Google Sheet - 2026-06-08T04:06:22.772Z
 # ============================================================
 
 days_back: 1
@@ -20,6 +20,7 @@ filters:
   fields:
     - "TV"
     - "XL"
+    - "PTV"
 
   exclude_bid_forms:
     - "CDT"
@@ -67,6 +68,7 @@ filters:
     - "Mobifone Vĩnh Long"
     - "Mobifone An Giang"
     - "TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
+    - "TỔNG CÔNG TY MẠNG LƯỚI VIETTEL - CHI NHÁNH TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
 
   investor_keywords:
     - "Viễn thông"
@@ -76,6 +78,7 @@ filters:
     - "Sở xây dựng"
     - "Trung tâm phát triển quỹ đất"
     - "TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
+    - "TỔNG CÔNG TY MẠNG LƯỚI VIETTEL - CHI NHÁNH TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
 
 google_sheet:
   spreadsheet_id: "1SRSR-KxwkRO7cfGd9AgQlHIUtwfHnBNNpemh36VNTKU"
