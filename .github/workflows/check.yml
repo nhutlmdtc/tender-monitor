@@ -1,23 +1,24 @@
 name: Check DB
-on: workflow_dispatch  # chạy thủ công
+on: workflow_dispatch
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Download DB artifact
-        uses: actions/download-artifact@v4
+
+      - name: Restore database cache
+        uses: actions/cache/restore@v4
         with:
-          name: tenders-db        # ← tên artifact đang dùng, xem lại workflow chính
-          path: .
-        continue-on-error: true   # không crash nếu chưa có artifact
-      
+          path: tenders.db
+          key: tenders-db-${{ github.run_id }}
+          restore-keys: |
+            tenders-db-
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      
+
       - name: Run check
         run: python check_cause.py
