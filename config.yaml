@@ -1,6 +1,6 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-06-08T04:12:16.881Z
+# Auto-generated from Google Sheet - 2026-06-08T04:24:02.216Z
 # ============================================================
 
 days_back: 7
@@ -42,6 +42,11 @@ filters:
     - "nâng cấp"
     - "xây mới"
     - "giám sát thi công"
+    - "lắp đặt"
+    - "hạ tầng"
+    - "mạng lưới"
+    - "5G"
+    - "củng cố"
 
   keywords_exclude:
     - "thuốc"
