@@ -1,6 +1,6 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-06-08T08:01:10.829Z
+# Auto-generated from Google Sheet - 2026-06-13T10:15:35.775Z
 # ============================================================
 
 days_back: 1
@@ -19,7 +19,7 @@ provinces:
 
 filters:
   price_min: 100000000
-  price_max: 20000000000
+  price_max: 100000000000
 
   fields:
     - "TV"
