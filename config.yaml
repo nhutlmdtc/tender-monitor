@@ -1,9 +1,9 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-06-13T10:15:35.775Z
+# Auto-generated from Google Sheet - 2026-07-10T00:51:10.975Z
 # ============================================================
 
-days_back: 1
+days_back: 7
 
 provinces:
   - "Vĩnh Long"
@@ -16,6 +16,7 @@ provinces:
   - "Bến Tre"
   - "Trà Vinh"
   - "DONG THAP"
+  - "Bình Phước"
 
 filters:
   price_min: 100000000
@@ -51,6 +52,8 @@ filters:
     - "mạng lưới"
     - "5G"
     - "củng cố"
+    - "Reuse"
+    - "Net2"
 
   keywords_exclude:
     - "thuốc"
