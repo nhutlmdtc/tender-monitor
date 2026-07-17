@@ -3,7 +3,7 @@
 # Auto-generated from Google Sheet - 2026-07-10T00:56:51.006Z
 # ============================================================
 
-days_back: 1
+days_back: 7
 
 provinces:
   - "Vĩnh Long"
@@ -17,6 +17,7 @@ provinces:
   - "Trà Vinh"
   - "DONG THAP"
   - "Bình Phước"
+  - "Cà Mau"
 
 filters:
   price_min: 100000000
