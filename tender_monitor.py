@@ -27,7 +27,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 def load_config(config_path: str = "config.yaml") -> dict:
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
-    
+
     # Set default cho cleanup nếu chưa có
     if "cleanup" not in config:
         config["cleanup"] = {
@@ -301,6 +301,7 @@ class TenderScraper:
         location = ""
         prov_code = ""
         prov_name = ""
+        prov_names_all = []  # 🆕 toàn bộ tỉnh/thành mà gói thầu thi công, không chỉ tỉnh đầu tiên
         if item.get("locations"):
             loc = item["locations"][0]
             prov_code = loc.get("provCode", "")
@@ -311,6 +312,15 @@ class TenderScraper:
             if loc.get("provName"):
                 parts.append(loc["provName"])
             location = ", ".join(parts)
+
+            # 🆕 Gói thầu có thể thi công trên nhiều tỉnh/thành cùng lúc.
+            # Gom hết provName trong toàn bộ locations (bỏ trùng, giữ thứ tự xuất hiện).
+            seen = set()
+            for loc_item in item["locations"]:
+                pname = loc_item.get("provName", "")
+                if pname and pname not in seen:
+                    seen.add(pname)
+                    prov_names_all.append(pname)
 
         bid_name = ""
         if item.get("bidName"):
@@ -339,6 +349,7 @@ class TenderScraper:
             "location": location,
             "prov_code": prov_code,
             "prov_name": prov_name,
+            "prov_names_all": prov_names_all,  # 🆕 dùng cho filter, không dùng cho hiển thị đơn lẻ
             "close_date": item.get("bidCloseDate", ""),
             "open_date": item.get("bidOpenDate", ""),
             "public_date": item.get("publicDate", ""),
@@ -356,7 +367,7 @@ class TenderScraper:
         if isinstance(tender, str):
             # Backward compat: nếu chỉ truyền notify_no
             return f"{BASE_URL}/web/guest/home-search?keyword={tender}"
-        
+
         # Build full URL với tất cả tham số cần thiết
         notify_id = tender.get("notify_id", "")
         notify_no_short = tender.get("notify_no_short", "")
@@ -367,11 +378,11 @@ class TenderScraper:
         is_internet = tender.get("is_internet", 1)
         es_type = tender.get("es_type", "es-notify-contractor")
         step_code = tender.get("step_code", "notify-contractor-step-1-tbmt")
-        
+
         if not notify_id:
             # Fallback: search theo notify_no
             return f"{BASE_URL}/web/guest/home-search?keyword={tender.get('notify_no', '')}"
-        
+
         params = (
             f"p_p_id=egpportalcontractorselectionv2_WAR_egpportalcontractorselectionv2"
             f"&p_p_lifecycle=0&p_p_state=normal&p_p_mode=view"
@@ -425,17 +436,31 @@ def passes_filter(t):
     if t["bid_price"] > f["price_max"]:
         return False, f"Giá cao ({t['bid_price']:,})"
 
+    # ===========================================================
     # Tỉnh - so khớp theo TÊN tỉnh (vì sau sáp nhập 2025, code có thể đổi)
+    #
+    # 🆕 Gói thầu có thể thi công trên NHIỀU tỉnh/thành cùng lúc.
+    # Chỉ cần MỘT trong các tỉnh đó khớp target_provinces là gói được giữ
+    # (OR trên toàn bộ danh sách địa điểm) — không cần thêm các tỉnh
+    # ngoài địa bàn chủ lực (VD: TP.HCM) vào config.
+    # ===========================================================
     if target_provinces:
         prov_match = False
-        prov_lower = t["prov_name"].lower()
-        for tp in target_provinces:
-            tp_lower = tp.lower().replace("tỉnh ", "").replace("thành phố ", "")
-            if tp_lower in prov_lower or prov_lower in tp_lower:
-                prov_match = True
+        # prov_names_all: dữ liệu mới (nhiều tỉnh). Fallback prov_name đơn cho record cũ trong DB.
+        prov_list = t.get("prov_names_all") or ([t["prov_name"]] if t.get("prov_name") else [])
+
+        for prov_name in prov_list:
+            prov_lower = prov_name.lower()
+            for tp in target_provinces:
+                tp_lower = tp.lower().replace("tỉnh ", "").replace("thành phố ", "")
+                if tp_lower in prov_lower or prov_lower in tp_lower:
+                    prov_match = True
+                    break
+            if prov_match:
                 break
+
         if not prov_match:
-            return False, f"Ngoài KV ({t['prov_name']})"
+            return False, f"Ngoài KV ({', '.join(prov_list) if prov_list else t.get('prov_name', '')})"
 
     # Lĩnh vực
     if f["fields"] and t["invest_field_code"] not in f["fields"]:
@@ -461,7 +486,7 @@ def passes_filter(t):
 
     # ===========================================================
     # FILTER BÊN MỜI THẦU - Logic OR linh hoạt
-    # 
+    #
     # ① Blacklist: luôn loại trừ (AND)
     # ② Whitelist HOẶC Keyword: chỉ cần khớp 1 trong 2 (OR)
     # ===========================================================
@@ -478,26 +503,26 @@ def passes_filter(t):
     # ② WHITELIST + KEYWORD - OR logic
     investors_must_have = f.get("investors_must_have") or []
     investor_keywords = f.get("investor_keywords") or []
-    
+
     # Chỉ áp dụng OR check khi có ÍT NHẤT 1 list được điền
     if investors_must_have or investor_keywords:
         match_whitelist = False
         match_keyword = False
-        
+
         # Check whitelist
         if investors_must_have:
             for whitelist_item in investors_must_have:
                 if normalize_text(whitelist_item) in investor_normalized:
                     match_whitelist = True
                     break
-        
+
         # Check keyword
         if investor_keywords:
             for kw in investor_keywords:
                 if normalize_text(kw) in investor_normalized:
                     match_keyword = True
                     break
-        
+
         # OR logic: chỉ cần khớp 1 trong 2 là OK
         if not (match_whitelist or match_keyword):
             return False, f"BMT không khớp WL/keyword ({investor_name[:40]})"
@@ -522,7 +547,7 @@ def init_db():
             bid_name TEXT, investor_name TEXT, bid_price INTEGER,
             bid_form TEXT, bid_form_code TEXT, bid_mode TEXT,
             invest_field TEXT, invest_field_code TEXT,
-            location TEXT, prov_code TEXT, prov_name TEXT,
+            location TEXT, prov_code TEXT, prov_name TEXT, prov_names_all TEXT,
             close_date TEXT, open_date TEXT, public_date TEXT,
             is_domestic INTEGER, is_internet INTEGER,
             plan_no TEXT, process_apply TEXT, step_code TEXT, es_type TEXT,
@@ -534,7 +559,7 @@ def init_db():
     # Migration: thêm cột mới nếu chưa có (cho DB cũ)
     new_cols = [
         "notify_no_short TEXT", "notify_id TEXT",
-        "prov_name TEXT", "open_date TEXT", "is_domestic INTEGER",
+        "prov_name TEXT", "prov_names_all TEXT", "open_date TEXT", "is_domestic INTEGER",
         "is_internet INTEGER",
         "bid_form_code TEXT", "invest_field_code TEXT",
         "plan_no TEXT", "process_apply TEXT", "step_code TEXT", "es_type TEXT",
@@ -557,22 +582,23 @@ def is_seen(conn, notify_no):
 
 def save(conn, t, passed, reason):
     now = datetime.now().isoformat()
+    prov_names_all_str = ",".join(t.get("prov_names_all") or ([t["prov_name"]] if t.get("prov_name") else []))
     conn.execute("""
-        INSERT OR REPLACE INTO tenders 
+        INSERT OR REPLACE INTO tenders
         (notify_no, notify_no_short, notify_id,
          bid_name, investor_name, bid_price, bid_form, bid_form_code,
-         bid_mode, invest_field, invest_field_code, location, prov_code, prov_name,
+         bid_mode, invest_field, invest_field_code, location, prov_code, prov_name, prov_names_all,
          close_date, open_date, public_date, is_domestic, is_internet,
          plan_no, process_apply, step_code, es_type,
          passed_filter, filter_reason, crawled_at, first_seen_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
                 COALESCE((SELECT first_seen_at FROM tenders WHERE notify_no=?), ?))
     """, (
         t["notify_no"], t.get("notify_no_short", ""), t.get("notify_id", ""),
         t["bid_name"], t["investor_name"], t["bid_price"],
         t["bid_form"], t["bid_form_code"], t["bid_mode"],
         t["invest_field"], t["invest_field_code"],
-        t["location"], t["prov_code"], t["prov_name"],
+        t["location"], t["prov_code"], t["prov_name"], prov_names_all_str,
         t["close_date"], t["open_date"], t["public_date"],
         t["is_domestic"], t.get("is_internet", 1),
         t.get("plan_no", ""), t.get("process_apply", "LDT"),
@@ -624,7 +650,8 @@ def upload_to_gsheet():
                    invest_field, prov_name, close_date, public_date,
                    first_seen_at,
                    notify_no_short, notify_id, plan_no, process_apply,
-                   bid_mode, bid_form_code, is_internet, es_type, step_code
+                   bid_mode, bid_form_code, is_internet, es_type, step_code,
+                   prov_names_all
             FROM tenders WHERE passed_filter=1
             ORDER BY public_date DESC
         """)
@@ -637,17 +664,17 @@ def upload_to_gsheet():
 
         # Upload Tab 1: "Tất cả gói thầu"
         upload_main_tab(sh, sheet_name, rows)
-        
+
         # Setup các tab phụ (formula tự pull data)
         setup_tracking_tab(sh, sheet_name)
         setup_deadline_tab(sh, sheet_name)
-        
+
         # Setup tab "Cấu hình" (chỉ tạo nếu chưa có, không ghi đè khi user đã chỉnh)
         setup_config_tab(sh)
-        
+
         # 📧 Track gói mới để Apps Script gửi email thông báo
         track_new_packages_for_email(sh, rows)
-        
+
         sheet_url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
         print(f"✅ Đã upload {len(rows)} gói")
         print(f"🔗 {sheet_url}")
@@ -662,16 +689,16 @@ def upload_to_gsheet():
 
 def track_new_packages_for_email(sh, all_rows):
     """Ghi các gói mới vào Tab '📧 Email Queue' để Apps Script gửi email.
-    
+
     Logic:
     - Đọc Tab Queue hiện tại để biết notify_no nào đã được ghi
     - Chỉ ghi gói chưa từng có trong Queue (= gói mới)
     - Set sent_status = "pending" → Apps Script sẽ pick up và gửi
     """
     import gspread
-    
+
     QUEUE_TAB = "📧 Email Queue"
-    
+
     try:
         # Bước 1: Lấy hoặc tạo Tab Queue
         try:
@@ -694,24 +721,24 @@ def track_new_packages_for_email(sh, all_rows):
                 }
             })
             existing_data = [headers]
-        
+
         # Bước 2: Lấy set các notify_no đã có trong Queue
         existing_notify_nos = set()
         if len(existing_data) > 1:
             for row in existing_data[1:]:
                 if row and row[0]:
                     existing_notify_nos.add(row[0].strip())
-        
+
         # Bước 3: Tìm gói MỚI (chưa có trong Queue)
         new_rows_for_queue = []
         today = datetime.now().date()
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        
+
         for row in all_rows:
             notify_no = row[0]
             if notify_no in existing_notify_nos:
                 continue  # Đã có trong Queue, skip
-            
+
             # Tính ngày còn lại
             close_date_str = row[7][:10] if row[7] else ""
             days_left = ""
@@ -721,11 +748,11 @@ def track_new_packages_for_email(sh, all_rows):
                     days_left = (close_date_obj - today).days
                 except Exception:
                     pass
-            
+
             # Convert giá thành tỷ đồng cho dễ đọc
             price_b = (row[3] or 0) / 1_000_000_000
             price_str = f"{price_b:.2f} tỷ"
-            
+
             new_rows_for_queue.append([
                 notify_no,
                 row[1] or "",      # bid_name
@@ -738,7 +765,7 @@ def track_new_packages_for_email(sh, all_rows):
                 now_str,
                 "pending"          # sent_status - Apps Script sẽ pick up
             ])
-        
+
         # Bước 4: Append vào Tab Queue
         if new_rows_for_queue:
             # Append vào cuối Tab
@@ -746,18 +773,18 @@ def track_new_packages_for_email(sh, all_rows):
             print(f"  📧 Thêm {len(new_rows_for_queue)} gói mới vào Email Queue")
         else:
             print(f"  📧 Không có gói mới cần thông báo email")
-        
+
         # Bước 5: Dọn dẹp - xóa các row "sent" cũ hơn 30 ngày (giữ Queue gọn)
         if len(existing_data) > 1:
             cutoff_date = today - timedelta(days=30)
             rows_to_keep = [existing_data[0]]  # Giữ header
-            
+
             for row in existing_data[1:]:
                 if not row or not row[0]:
                     continue
                 added_at_str = row[8] if len(row) > 8 else ""
                 sent_status = row[9] if len(row) > 9 else ""
-                
+
                 # Giữ row "pending" hoặc row "sent" trong vòng 30 ngày
                 keep = True
                 if sent_status == "sent" and added_at_str:
@@ -767,17 +794,17 @@ def track_new_packages_for_email(sh, all_rows):
                             keep = False
                     except Exception:
                         pass
-                
+
                 if keep:
                     rows_to_keep.append(row)
-            
+
             # Nếu có row bị xóa, rewrite Queue
             if len(rows_to_keep) < len(existing_data):
                 ws.clear()
                 ws.update(values=rows_to_keep, range_name='A1', value_input_option='USER_ENTERED')
                 deleted_count = len(existing_data) - len(rows_to_keep)
                 print(f"  🗑️ Đã dọn {deleted_count} row Queue cũ (> 30 ngày)")
-    
+
     except Exception as e:
         # Không crash workflow nếu lỗi email queue
         print(f"  ⚠️ Lỗi update Email Queue: {str(e)[:100]}")
@@ -785,22 +812,22 @@ def track_new_packages_for_email(sh, all_rows):
 
 def upload_main_tab(sh, sheet_name, rows):
     """Tab 1: Tất cả gói thầu - 16 cột chi tiết
-    
+
     GIỮ LẠI các cột user edit (Trạng thái, Ghi chú, Ưu tiên, Phương thức, Quy trình)
     bằng cách đọc Sheet hiện tại TRƯỚC khi clear.
     """
     import gspread
-    
+
     # ============================================================
     # 🔒 BƯỚC 1: BACKUP các cột user edit (Trạng thái, Ghi chú, ...)
     # ============================================================
     user_edits = {}  # {notify_no: {status, note, priority, method, process}}
-    
+
     try:
         ws = sh.worksheet(sheet_name)
         # Đọc toàn bộ data hiện tại để backup user edits
         all_values = ws.get_all_values()
-        
+
         if len(all_values) > 1:  # Có data (không chỉ header)
             for row in all_values[1:]:  # Skip header
                 if not row or len(row) < 1:
@@ -808,7 +835,7 @@ def upload_main_tab(sh, sheet_name, rows):
                 notify_no = row[0].strip() if row[0] else ""
                 if not notify_no:
                     continue
-                
+
                 # Backup 5 cột user edit
                 user_edits[notify_no] = {
                     "status":   row[10].strip() if len(row) > 10 and row[10] else "",  # K
@@ -817,10 +844,10 @@ def upload_main_tab(sh, sheet_name, rows):
                     "method":   row[14].strip() if len(row) > 14 and row[14] else "",  # O
                     "process":  row[15].strip() if len(row) > 15 and row[15] else "",  # P
                 }
-        
+
         if user_edits:
             print(f"  💾 Backup user edits cho {len(user_edits)} gói")
-        
+
         ws.clear()
     except gspread.WorksheetNotFound:
         ws = sh.add_worksheet(title=sheet_name, rows=2000, cols=20)
@@ -839,7 +866,7 @@ def upload_main_tab(sh, sheet_name, rows):
     today_str = datetime.now().strftime("%Y-%m-%d")
     data = [headers]
     restored_count = 0
-    
+
     for row in rows:
         notify_no = row[0]
         # Build tender dict từ row để pass vào detail_url
@@ -857,12 +884,12 @@ def upload_main_tab(sh, sheet_name, rows):
         }
         detail_link = TenderScraper.detail_url(tender_dict)
         link_formula = f'=HYPERLINK("{detail_link}";"Xem")'
-        
+
         # Format hạn nộp - parse từ ISO sang Date object Python rồi tính sẵn ngày còn lại
         # Tránh phụ thuộc Google Sheet locale parse text date
         close_date_str = row[7][:10] if row[7] else ""
         public_date_str = row[8][:10] if row[8] else ""
-        
+
         # Tính số ngày còn lại bằng Python (không dùng formula)
         days_left = ""
         if close_date_str:
@@ -872,7 +899,7 @@ def upload_main_tab(sh, sheet_name, rows):
                 days_left = (close_date_obj - today).days
             except Exception:
                 days_left = ""
-        
+
         # 🔒 RESTORE user edits (nếu gói này đã có trên Sheet)
         prev = user_edits.get(notify_no, {})
         status   = prev.get("status")   or "Mới"   # Default "Mới" cho gói mới
@@ -880,10 +907,14 @@ def upload_main_tab(sh, sheet_name, rows):
         priority = prev.get("priority") or ""
         method   = prev.get("method")   or ""
         process  = prev.get("process")  or ""
-        
+
         if prev:
             restored_count += 1
-        
+
+        # 🆕 Cột "Tỉnh" hiển thị đủ các địa bàn nếu gói thi công nhiều tỉnh (row[19] = prov_names_all)
+        prov_names_all_str = row[19] if len(row) > 19 and row[19] else ""
+        prov_display = prov_names_all_str.replace(",", ", ") if prov_names_all_str else (row[6] or "")
+
         data.append([
             row[0],            # A: Mã TBMT
             row[1],            # B: Tên
@@ -891,7 +922,7 @@ def upload_main_tab(sh, sheet_name, rows):
             row[3],            # D: Giá
             row[4],            # E: Hình thức
             row[5],            # F: Lĩnh vực
-            row[6],            # G: Tỉnh
+            prov_display,      # G: Tỉnh (🆕 đủ tất cả địa bàn nếu đa tỉnh)
             close_date_str,    # H: Hạn nộp
             public_date_str,   # I: Ngày đăng
             link_formula,      # J: Link
@@ -902,13 +933,13 @@ def upload_main_tab(sh, sheet_name, rows):
             method,            # O: Phương thức (✅ RESTORED)
             process,           # P: Quy trình (✅ RESTORED)
         ])
-    
+
     if restored_count > 0:
         print(f"  ✅ Khôi phục {restored_count} gói có trạng thái cũ")
 
     # Upload data
     ws.update(values=data, range_name='A1', value_input_option='USER_ENTERED')
-    
+
     # Format header
     ws.format("A1:P1", {
         "backgroundColor": {"red": 0.18, "green": 0.33, "blue": 0.59},
@@ -920,16 +951,16 @@ def upload_main_tab(sh, sheet_name, rows):
         "horizontalAlignment": "CENTER",
         "verticalAlignment": "MIDDLE",
     })
-    
+
     # Format cột giá
     ws.format("D2:D2000", {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}})
-    
+
     # Format ngày
     ws.format("H2:I2000", {"numberFormat": {"type": "DATE", "pattern": "dd/mm/yyyy"}})
-    
+
     # Freeze panes (cố định header + 2 cột đầu)
     ws.freeze(rows=1, cols=2)
-    
+
     # Set column widths
     widths = [
         (0, 130),   # A: Mã TBMT
@@ -938,7 +969,7 @@ def upload_main_tab(sh, sheet_name, rows):
         (3, 130),   # D: Giá
         (4, 160),   # E: Hình thức
         (5, 90),    # F: Lĩnh vực
-        (6, 130),   # G: Tỉnh
+        (6, 180),   # G: Tỉnh (nới rộng cho gói đa tỉnh)
         (7, 100),   # H: Hạn nộp
         (8, 100),   # I: Ngày đăng
         (9, 70),    # J: Link
@@ -959,7 +990,7 @@ def upload_main_tab(sh, sheet_name, rows):
                 "fields": "pixelSize",
             }
         })
-    
+
     # Set row height for header
     requests_batch.append({
         "updateDimensionProperties": {
@@ -969,15 +1000,15 @@ def upload_main_tab(sh, sheet_name, rows):
             "fields": "pixelSize",
         }
     })
-    
+
     sh.batch_update({"requests": requests_batch})
-    
+
     # Data validation cho cột K (Trạng thái) - dropdown
     setup_data_validation(sh, ws, len(rows))
-    
+
     # Conditional formatting
     setup_conditional_formatting(sh, ws)
-    
+
     # Apply auto filter
     ws.set_basic_filter()
 
@@ -1043,7 +1074,7 @@ def setup_data_validation(sh, ws, num_rows):
 
 def setup_conditional_formatting(sh, ws):
     """Highlight các trạng thái và deadline.
-    
+
     LƯU Ý: Khi dùng Google Sheets API, CUSTOM_FORMULA KHÔNG cần dấu = ở đầu.
     Nhưng khi gõ trên UI thì PHẢI có dấu =. Đây là quirk của API.
     """
@@ -1064,7 +1095,7 @@ def setup_conditional_formatting(sh, ws):
                 break
     except Exception:
         pass
-    
+
     requests_batch = [
         # Hạn nộp < 3 ngày → đỏ
         {
@@ -1179,7 +1210,7 @@ def setup_conditional_formatting(sh, ws):
             }
         },
     ]
-    
+
     # Thử apply từng rule một, skip rule lỗi để không fail toàn bộ
     success_count = 0
     for req in requests_batch:
@@ -1188,27 +1219,27 @@ def setup_conditional_formatting(sh, ws):
             success_count += 1
         except Exception as e:
             print(f"  ⚠️ Skip 1 conditional rule: {str(e)[:80]}")
-    
+
     if success_count > 0:
         print(f"  ✅ Đã apply {success_count}/{len(requests_batch)} conditional formatting rules")
 
 
 def setup_tracking_tab(sh, main_sheet_name):
     """Tab 2: Đang theo dõi - Pull data từ DB những gói có trạng thái Đang xem/Đang làm HSDT/Đã nộp.
-    
+
     Lưu ý: Vì FILTER formula không hoạt động ổn định với locale tiếng Việt,
     ta đọc trực tiếp trạng thái từ Sheet "Gói thầu" rồi ghi qua Tab "Đang theo dõi".
     """
     import gspread
-    
+
     tab_name = "Đang theo dõi"
     try:
         ws = sh.worksheet(tab_name)
     except gspread.WorksheetNotFound:
         ws = sh.add_worksheet(title=tab_name, rows=500, cols=20)
-    
+
     ws.clear()
-    
+
     # Header
     headers = [
         "Mã TBMT", "Tên gói thầu", "Bên mời thầu", "Giá (VNĐ)",
@@ -1216,7 +1247,7 @@ def setup_tracking_tab(sh, main_sheet_name):
         "Link", "Trạng thái", "Ghi chú", "Ngày còn lại",
         "Ưu tiên", "Phương thức", "Quy trình"
     ]
-    
+
     # Đọc data từ tab "Gói thầu"
     try:
         main_ws = sh.worksheet(main_sheet_name)
@@ -1224,11 +1255,11 @@ def setup_tracking_tab(sh, main_sheet_name):
     except Exception as e:
         print(f"  ⚠️ Không đọc được tab '{main_sheet_name}': {e}")
         return
-    
+
     # Filter: chỉ giữ dòng có cột K (index 10) là 1 trong các trạng thái cần
     tracking_statuses = ["Đang xem", "Đang làm HSDT", "Đã nộp"]
     filtered_rows = []
-    
+
     if len(all_data) > 1:  # Có data (không chỉ header)
         for row in all_data[1:]:  # Skip header
             # Đảm bảo row đủ dài
@@ -1237,7 +1268,7 @@ def setup_tracking_tab(sh, main_sheet_name):
             status = row[10]  # Cột K
             if status in tracking_statuses:
                 filtered_rows.append(row)
-    
+
     # Ghi data
     if filtered_rows:
         # Pad rows về đủ 16 cột
@@ -1251,9 +1282,9 @@ def setup_tracking_tab(sh, main_sheet_name):
             headers,
             ["(Chưa có gói thầu nào đang theo dõi - hãy đổi cột Trạng thái ở tab Gói thầu)"] + [""] * 15
         ]
-    
+
     ws.update(values=data_to_write, range_name='A1', value_input_option='USER_ENTERED')
-    
+
     # Format header
     ws.format("A1:P1", {
         "backgroundColor": {"red": 0.18, "green": 0.33, "blue": 0.59},
@@ -1270,19 +1301,19 @@ def setup_tracking_tab(sh, main_sheet_name):
 def setup_deadline_tab(sh, main_sheet_name):
     """Tab 3: Lịch nộp HSDT - Pull các gói đang làm/đã nộp HSDT, sort theo Hạn nộp."""
     import gspread
-    
+
     tab_name = "Lịch nộp HSDT"
     try:
         ws = sh.worksheet(tab_name)
     except gspread.WorksheetNotFound:
         ws = sh.add_worksheet(title=tab_name, rows=500, cols=20)
-    
+
     ws.clear()
-    
+
     # Header (chỉ các cột quan trọng)
-    headers = ["Mã TBMT", "Tên gói thầu", "Giá (VNĐ)", "Tỉnh", 
+    headers = ["Mã TBMT", "Tên gói thầu", "Giá (VNĐ)", "Tỉnh",
                "Hạn nộp", "Trạng thái", "Ngày còn lại"]
-    
+
     # Đọc data từ tab "Gói thầu"
     try:
         main_ws = sh.worksheet(main_sheet_name)
@@ -1290,11 +1321,11 @@ def setup_deadline_tab(sh, main_sheet_name):
     except Exception as e:
         print(f"  ⚠️ Không đọc được tab '{main_sheet_name}': {e}")
         return
-    
+
     # Filter: chỉ "Đang làm HSDT" và "Đã nộp"
     target_statuses = ["Đang làm HSDT", "Đã nộp"]
     filtered_rows = []
-    
+
     if len(all_data) > 1:
         for row in all_data[1:]:
             if len(row) < 13:
@@ -1311,7 +1342,7 @@ def setup_deadline_tab(sh, main_sheet_name):
                     row[10],  # Trạng thái
                     row[12] if len(row) > 12 else "",  # Ngày còn lại
                 ])
-    
+
     # Sort theo Ngày còn lại (cột index 6) - số nhỏ lên đầu
     def sort_key(r):
         try:
@@ -1319,7 +1350,7 @@ def setup_deadline_tab(sh, main_sheet_name):
         except (ValueError, TypeError):
             return 99999
     filtered_rows.sort(key=sort_key)
-    
+
     # Ghi data
     if filtered_rows:
         data_to_write = [headers] + filtered_rows
@@ -1328,9 +1359,9 @@ def setup_deadline_tab(sh, main_sheet_name):
             headers,
             ["(Chưa có gói thầu nào đang làm/đã nộp HSDT)"] + [""] * 6
         ]
-    
+
     ws.update(values=data_to_write, range_name='A1', value_input_option='USER_ENTERED')
-    
+
     # Format header
     ws.format("A1:G1", {
         "backgroundColor": {"red": 0.18, "green": 0.33, "blue": 0.59},
@@ -1353,12 +1384,12 @@ CONFIG_TAB_NAME = "⚙️ Cấu hình"
 
 def setup_config_tab(sh):
     """Tạo Tab Cấu hình lần đầu (nếu chưa có).
-    
+
     Sau khi tạo, KHÔNG ghi đè data nếu user đã edit.
     Chỉ điền giá trị từ config.yaml cho lần đầu.
     """
     import gspread
-    
+
     try:
         ws = sh.worksheet(CONFIG_TAB_NAME)
         # Tab đã tồn tại - KHÔNG ghi đè
@@ -1366,36 +1397,36 @@ def setup_config_tab(sh):
         return
     except gspread.WorksheetNotFound:
         pass
-    
+
     # Tab chưa có - tạo mới và điền giá trị mặc định từ YAML
     print(f"  🆕 Tạo Tab '{CONFIG_TAB_NAME}' lần đầu")
     ws = sh.add_worksheet(title=CONFIG_TAB_NAME, rows=60, cols=3)
-    
+
     f = CONFIG.get("filters", {})
     provinces = CONFIG.get("provinces", [])
-    
+
     # Đảm bảo có ít nhất 5 ô tỉnh
     while len(provinces) < 5:
         provinces.append("")
-    
+
     # Layout tab
     data = [
         # Header chính
         ["⚙️ CẤU HÌNH BỘ LỌC", "", ""],
         ["Cột B chứa giá trị - chỉnh ở đây, áp dụng vào lần chạy tiếp theo", "", ""],
         ["", "", ""],
-        
+
         # Section: Phạm vi
         ["📅 PHẠM VI", "", ""],
         ["Số ngày quét gần nhất", CONFIG.get("days_back", 1), ""],
         ["", "", ""],
-        
+
         # Section: Giá
         ["💰 GIÁ", "", ""],
         ["Giá tối thiểu (VNĐ)", f.get("price_min", 300_000_000), ""],
         ["Giá tối đa (VNĐ)", f.get("price_max", 5_000_000_000), ""],
         ["", "", ""],
-        
+
         # Section: Tỉnh - gộp 1 ô, cách nhau dấu phẩy (linh hoạt thêm/bớt)
         ["📍 TỈNH (cách nhau bằng dấu phẩy, để trống = quét toàn quốc)", "", ""],
         ["Danh sách tỉnh", ", ".join(CONFIG.get("provinces", [])), ""],
@@ -1404,7 +1435,7 @@ def setup_config_tab(sh):
         ["", "", ""],
         ["", "", ""],
         ["", "", ""],
-        
+
         # Section: Lĩnh vực (checkbox)
         ["📂 LĨNH VỰC", "", ""],
         ["Tư vấn (TV)", "TV" in f.get("fields", []), ""],
@@ -1413,32 +1444,32 @@ def setup_config_tab(sh):
         ["Phi tư vấn (PTV)", "PTV" in f.get("fields", []), ""],
         ["Hỗn hợp (HHXL)", "HHXL" in f.get("fields", []), ""],
         ["", "", ""],
-        
+
         # Section: Hình thức (checkbox)
         ["🏷 HÌNH THỨC", "", ""],
         ["Loại trừ Chỉ định thầu (CDT)", "CDT" in f.get("exclude_bid_forms", []), ""],
         ["Chỉ gói trong nước", f.get("domestic_only", True), ""],
         ["", "", ""],
-        
+
         # Section: Từ khóa tên gói
         ["🔍 TỪ KHÓA TÊN GÓI (cách nhau bằng dấu phẩy)", "", ""],
         ["Bắt buộc", ", ".join(f.get("keywords_must_have", [])), ""],
         ["Loại trừ", ", ".join(f.get("keywords_exclude", [])), ""],
         ["", "", ""],
-        
+
         # Section: BMT
         ["🏢 BÊN MỜI THẦU (cách nhau bằng dấu phẩy)", "", ""],
         ["Blacklist (luôn loại)", ", ".join(f.get("investors_exclude", []) or []), ""],
         ["Whitelist BMT cụ thể", ", ".join(f.get("investors_must_have", []) or []), ""],
         ["Từ khóa tên BMT", ", ".join(f.get("investor_keywords", []) or []), ""],
     ]
-    
+
     ws.update(values=data, range_name='A1', value_input_option='USER_ENTERED')
-    
+
     # Format các section header (background tím)
     section_rows = [1, 4, 7, 11, 18, 25, 29, 33]  # Hàng các section title
     requests_batch = []
-    
+
     # Header chính (hàng 1) - background tím đậm, chữ trắng
     requests_batch.append({
         "repeatCell": {
@@ -1462,7 +1493,7 @@ def setup_config_tab(sh):
             "fields": "userEnteredFormat"
         }
     })
-    
+
     # Hàng mô tả (hàng 2) - chữ xám
     requests_batch.append({
         "repeatCell": {
@@ -1482,7 +1513,7 @@ def setup_config_tab(sh):
             "fields": "userEnteredFormat"
         }
     })
-    
+
     # Section titles (background xanh nhạt, bold)
     for row_idx in [3, 6, 10, 17, 24, 28, 32]:  # 0-indexed
         requests_batch.append({
@@ -1504,7 +1535,7 @@ def setup_config_tab(sh):
                 "fields": "userEnteredFormat"
             }
         })
-    
+
     # Merge hàng 1-2 (header + mô tả) qua 3 cột
     requests_batch.append({
         "mergeCells": {
@@ -1526,7 +1557,7 @@ def setup_config_tab(sh):
             "mergeType": "MERGE_ALL"
         }
     })
-    
+
     # Set column widths
     requests_batch.extend([
         {
@@ -1546,7 +1577,7 @@ def setup_config_tab(sh):
             }
         },
     ])
-    
+
     # CHECKBOX cho lĩnh vực (hàng 19-23, cột B)
     # CHECKBOX cho hình thức (hàng 26-27, cột B)
     checkbox_rows = [
@@ -1567,7 +1598,7 @@ def setup_config_tab(sh):
                 }
             }
         })
-    
+
     # Format số cho cột giá (hàng 8-9)
     requests_batch.append({
         "repeatCell": {
@@ -1584,7 +1615,7 @@ def setup_config_tab(sh):
             "fields": "userEnteredFormat.numberFormat"
         }
     })
-    
+
     # Freeze 1 hàng đầu
     requests_batch.append({
         "updateSheetProperties": {
@@ -1595,7 +1626,7 @@ def setup_config_tab(sh):
             "fields": "gridProperties.frozenRowCount"
         }
     })
-    
+
     try:
         sh.batch_update({"requests": requests_batch})
         print(f"  ✅ Tab '{CONFIG_TAB_NAME}' đã được tạo - bạn có thể chỉnh trên Sheet")
@@ -1605,25 +1636,25 @@ def setup_config_tab(sh):
 
 def read_config_from_sheet(sh):
     """Đọc cấu hình từ Tab Cấu hình trên Sheet, override config.yaml.
-    
+
     Logic: config.yaml là baseline. Nếu Sheet có giá trị khác, dùng Sheet.
     Nếu Sheet rỗng hoặc lỗi, fallback YAML.
     """
     import gspread
-    
+
     try:
         ws = sh.worksheet(CONFIG_TAB_NAME)
     except gspread.WorksheetNotFound:
         print("  ℹ️ Chưa có Tab Cấu hình - dùng config.yaml")
         return None  # Không có override, dùng YAML
-    
+
     try:
         # Đọc toàn bộ cột B (giá trị)
         col_b = ws.col_values(2)  # cột thứ 2 (B)
     except Exception as e:
         print(f"  ⚠️ Không đọc được Tab Cấu hình: {e}")
         return None
-    
+
     # Mapping vị trí (0-indexed của cột B):
     # Row 1 (index 0): header → bỏ qua
     # Row 2 (index 1): mô tả → bỏ qua
@@ -1634,12 +1665,12 @@ def read_config_from_sheet(sh):
     # Row 8 (index 7): price_min ← LẤY
     # Row 9 (index 8): price_max ← LẤY
     # ...
-    
+
     def safe_get(idx, default=""):
         if idx < len(col_b):
             return col_b[idx].strip()
         return default
-    
+
     def parse_int(val, default):
         try:
             # Xử lý cả số có dấu phẩy (1,000,000)
@@ -1647,54 +1678,54 @@ def read_config_from_sheet(sh):
             return int(cleaned) if cleaned else default
         except (ValueError, TypeError):
             return default
-    
+
     def parse_bool(val):
         return str(val).upper() in ["TRUE", "1", "YES", "✓"]
-    
+
     def parse_list(val):
         if not val:
             return []
         return [item.strip() for item in str(val).split(",") if item.strip()]
-    
+
     # Đọc giá trị
     overrides = {}
-    
+
     # days_back (row index 4)
     days_back = parse_int(safe_get(4), CONFIG.get("days_back", 1))
     overrides["days_back"] = days_back
-    
+
     # price (row index 7, 8)
     price_min = parse_int(safe_get(7), CONFIG["filters"].get("price_min"))
     price_max = parse_int(safe_get(8), CONFIG["filters"].get("price_max"))
-    
+
     # provinces (row index 11: Danh sách tỉnh - cách nhau bằng dấu phẩy)
     provinces = parse_list(safe_get(11))
     overrides["provinces"] = provinces
-    
+
     # fields (row index 18-22: TV, XL, HH, PTV, HHXL)
     field_codes = ["TV", "XL", "HH", "PTV", "HHXL"]
     fields = []
     for i, code in enumerate(field_codes):
         if parse_bool(safe_get(18 + i)):
             fields.append(code)
-    
+
     # exclude_bid_forms (row index 25)
     exclude_bid_forms = []
     if parse_bool(safe_get(25)):
         exclude_bid_forms.append("CDT")
-    
+
     # domestic_only (row index 26)
     domestic_only = parse_bool(safe_get(26))
-    
+
     # keywords (row index 29, 30)
     keywords_must_have = parse_list(safe_get(29))
     keywords_exclude = parse_list(safe_get(30))
-    
+
     # BMT (row index 33, 34, 35)
     investors_exclude = parse_list(safe_get(33))
     investors_must_have = parse_list(safe_get(34))
     investor_keywords = parse_list(safe_get(35))
-    
+
     # Build filters override
     overrides["filters"] = {
         "price_min": price_min,
@@ -1708,7 +1739,7 @@ def read_config_from_sheet(sh):
         "investors_must_have": investors_must_have,
         "investor_keywords": investor_keywords,
     }
-    
+
     print(f"  ✅ Đã đọc cấu hình từ Tab '{CONFIG_TAB_NAME}'")
     return overrides
 
@@ -1716,26 +1747,26 @@ def read_config_from_sheet(sh):
 def apply_sheet_config_if_available():
     """Đọc Tab Cấu hình và override CONFIG global nếu có."""
     global CONFIG
-    
+
     gs_config = CONFIG.get("google_sheet", {})
     spreadsheet_id = gs_config.get("spreadsheet_id", "")
-    
+
     if not spreadsheet_id or "PASTE" in spreadsheet_id:
         return  # Không có Sheet ID, bỏ qua
-    
+
     creds_file = "credentials.json"
     if not os.path.exists(creds_file):
         return  # Không có credentials, bỏ qua
-    
+
     try:
         import gspread
         from google.oauth2.service_account import Credentials
-        
+
         scopes = ["https://www.googleapis.com/auth/spreadsheets"]
         creds = Credentials.from_service_account_file(creds_file, scopes=scopes)
         client = gspread.authorize(creds)
         sh = client.open_by_key(spreadsheet_id)
-        
+
         overrides = read_config_from_sheet(sh)
         if overrides:
             # Merge: Sheet override YAML
@@ -1758,18 +1789,18 @@ def run():
     print(f"\n{'='*70}")
     print(f"🚀 BẮT ĐẦU QUÉT - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"{'='*70}")
-    
+
     # Bước đầu: Đọc cấu hình từ Tab "⚙️ Cấu hình" nếu có (override config.yaml)
     print("⚙️ Đang load cấu hình...")
     apply_sheet_config_if_available()
-    
+
     print(f"💻 Platform: {platform.system()}")
     print(f"📅 Ngày: {CONFIG.get('days_back', 1)} ngày gần nhất")
     print(f"📍 Tỉnh: {', '.join(CONFIG.get('provinces', ['Toàn quốc']))}")
     f = CONFIG["filters"]
     print(f"💰 Giá: {f['price_min']:,} - {f['price_max']:,} VNĐ")
     print(f"📂 Lĩnh vực: {[INVEST_FIELDS.get(c, c) for c in f['fields']]}")
-    
+
     # Hiển thị filter BMT nếu có
     if f.get("investors_must_have"):
         print(f"🏢 BMT whitelist: {f['investors_must_have']}")
@@ -1808,7 +1839,7 @@ def run():
 
     # ============================================================
     # 🔄 RE-FILTER TOÀN BỘ DB với config hiện tại
-    # Khi user đổi filter (đặc biệt BMT), gói cũ phải được đánh giá lại
+    # Khi user đổi filter (đặc biệt BMT, tỉnh), gói cũ phải được đánh giá lại
     # ============================================================
     print()
     print("🔄 Re-filter toàn bộ gói trong DB với config hiện tại...")
@@ -1849,8 +1880,8 @@ def run():
 
 def refilter_all_db(conn):
     """Re-filter TẤT CẢ gói trong DB với config hiện tại.
-    
-    Quan trọng: Khi user đổi config (filter BMT, giá, từ khóa...),
+
+    Quan trọng: Khi user đổi config (filter BMT, giá, từ khóa, tỉnh...),
     các gói cũ trong DB phải được đánh giá lại theo filter mới.
     Nếu không, gói cũ vẫn giữ passed_filter=1 dù không còn match filter mới.
     """
@@ -1858,17 +1889,23 @@ def refilter_all_db(conn):
         SELECT notify_no, bid_name, investor_name, bid_price,
                bid_form, bid_form_code, bid_mode,
                invest_field, invest_field_code,
-               location, prov_code, prov_name,
+               location, prov_code, prov_name, prov_names_all,
                close_date, open_date, public_date,
                is_domestic, passed_filter
         FROM tenders
     """)
-    
+
     all_rows = cursor.fetchall()
     stats = {"now_pass": 0, "now_fail": 0, "changed": 0}
     updates = []
-    
+
     for row in all_rows:
+        prov_name = row[11] or ""
+        prov_names_all_raw = row[12] or ""
+        # 🆕 Khôi phục list tỉnh từ chuỗi lưu trong DB; fallback về prov_name đơn cho record cũ
+        prov_names_all = [p for p in prov_names_all_raw.split(",") if p] if prov_names_all_raw else \
+            ([prov_name] if prov_name else [])
+
         # Build tender dict từ DB row
         t = {
             "notify_no": row[0],
@@ -1882,31 +1919,32 @@ def refilter_all_db(conn):
             "invest_field_code": row[8] or "",
             "location": row[9] or "",
             "prov_code": row[10] or "",
-            "prov_name": row[11] or "",
-            "close_date": row[12] or "",
-            "open_date": row[13] or "",
-            "public_date": row[14] or "",
-            "is_domestic": row[15] or 0,
+            "prov_name": prov_name,
+            "prov_names_all": prov_names_all,  # 🆕
+            "close_date": row[13] or "",
+            "open_date": row[14] or "",
+            "public_date": row[15] or "",
+            "is_domestic": row[16] or 0,
         }
-        old_passed = row[16] or 0
-        
+        old_passed = row[17] or 0
+
         # Apply filter mới
         passed, reason = passes_filter(t)
         new_passed = 1 if passed else 0
-        
+
         # Đếm thay đổi
         if new_passed != old_passed:
             stats["changed"] += 1
-        
+
         if new_passed == 1:
             stats["now_pass"] += 1
         else:
             stats["now_fail"] += 1
-        
+
         # Chỉ update nếu khác
         if new_passed != old_passed:
             updates.append((new_passed, reason, row[0]))
-    
+
     # Batch update
     if updates:
         conn.executemany(
@@ -1914,123 +1952,123 @@ def refilter_all_db(conn):
             updates
         )
         conn.commit()
-    
+
     return stats
 
 
 def cleanup_old_tenders(conn):
     """Xóa vĩnh viễn các gói thầu đã đóng quá N ngày (mặc định 7).
-    
+
     GIỮ LẠI gói có status quan trọng:
     - "Đã nộp" → đã nộp HSDT, cần track kết quả
     - "Đã trúng" → đã trúng, lưu vĩnh viễn
-    
+
     Đọc Sheet để lấy status (vì status do user edit, không lưu trong DB).
-    
+
     AN TOÀN: Nếu không đọc được Sheet, SKIP cleanup để tránh mất gói quan trọng.
     """
     cleanup_cfg = CONFIG.get("cleanup", {})
-    
+
     if not cleanup_cfg.get("enabled", True):
         return {"deleted": 0, "preserved": 0, "skipped": 0}
-    
+
     delete_after = cleanup_cfg.get("delete_after_days", 7)
     preserve_statuses = cleanup_cfg.get("preserve_statuses", ["Đã nộp", "Đã trúng"])
-    
+
     today = datetime.now().date()
     cutoff_date_str = (today - timedelta(days=delete_after)).strftime("%Y-%m-%d")
-    
+
     # Bước 1: Đọc status từ Google Sheet (vì DB không lưu status)
     # Cấu trúc Sheet: cột A = Mã TBMT, cột K (index 10) = Trạng thái
     sheet_statuses, read_ok = read_statuses_from_sheet()
-    
+
     # ⚠️ AN TOÀN: Nếu đọc Sheet fail (read_ok=False), SKIP cleanup
     # Tránh trường hợp xóa nhầm gói "Đã nộp" / "Đã trúng" vì không đọc được status
     if not read_ok:
         print("  ⚠️ Không đọc được Sheet → SKIP cleanup (để an toàn)")
         return {"deleted": 0, "preserved": 0, "skipped": -1}
-    
+
     # Bước 2: Tìm các gói đã đóng quá N ngày
     cursor = conn.execute("""
         SELECT notify_no, close_date
-        FROM tenders 
+        FROM tenders
         WHERE passed_filter=1
           AND close_date != ''
           AND substr(close_date, 1, 10) < ?
     """, (cutoff_date_str,))
-    
+
     candidates = cursor.fetchall()
-    
+
     if not candidates:
         return {"deleted": 0, "preserved": 0, "skipped": 0}
-    
+
     stats = {"deleted": 0, "preserved": 0, "skipped": 0}
     to_delete = []
-    
+
     for row in candidates:
         notify_no = row[0]
         status = sheet_statuses.get(notify_no, "Mới")
-        
+
         # Check preserve
         if status in preserve_statuses:
             stats["preserved"] += 1
             print(f"  💎 Giữ lại: {notify_no} (Trạng thái: {status})")
             continue
-        
+
         # Đánh dấu xóa
         to_delete.append(notify_no)
         stats["deleted"] += 1
-    
+
     # Batch delete
     if to_delete:
         placeholders = ",".join(["?"] * len(to_delete))
         conn.execute(f"DELETE FROM tenders WHERE notify_no IN ({placeholders})", to_delete)
         conn.commit()
-    
+
     return stats
 
 
 def read_statuses_from_sheet():
     """Đọc cột Trạng thái từ Tab 'Gói thầu' để biết user đã đánh dấu gì.
-    
+
     Trả về tuple (statuses_dict, success_bool).
     - statuses_dict: dict {notify_no: status}
     - success_bool: True nếu đọc OK, False nếu lỗi
     """
     statuses = {}
-    
+
     gs_config = CONFIG.get("google_sheet", {})
     spreadsheet_id = gs_config.get("spreadsheet_id", "")
     sheet_name = gs_config.get("sheet_name", "Gói thầu")
-    
+
     if not spreadsheet_id or "PASTE" in spreadsheet_id:
         return statuses, False
-    
+
     creds_file = "credentials.json"
     if not os.path.exists(creds_file):
         return statuses, False
-    
+
     try:
         import gspread
         from google.oauth2.service_account import Credentials
-        
+
         scopes = ["https://www.googleapis.com/auth/spreadsheets"]
         creds = Credentials.from_service_account_file(creds_file, scopes=scopes)
         client = gspread.authorize(creds)
         sh = client.open_by_key(spreadsheet_id)
         ws = sh.worksheet(sheet_name)
-        
+
         # Đọc cột A (notify_no) và cột K (status)
         col_a = ws.col_values(1)
         col_k = ws.col_values(11)
-        
+
         # Bỏ qua header (dòng 1)
         for i in range(1, min(len(col_a), len(col_k))):
             notify_no = col_a[i].strip() if i < len(col_a) else ""
             status = col_k[i].strip() if i < len(col_k) else ""
             if notify_no and status:
                 statuses[notify_no] = status
-        
+
         print(f"  ℹ️ Đã đọc {len(statuses)} trạng thái từ Sheet")
         return statuses, True
     except Exception as e:
