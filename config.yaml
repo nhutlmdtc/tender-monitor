@@ -1,6 +1,6 @@
 # ============================================================
 # CẤU HÌNH TENDER MONITOR
-# Auto-generated from Google Sheet - 2026-08-12T03:49:32.704Z
+# Auto-generated from Google Sheet - 2026-08-12T06:49:49.010Z
 # ============================================================
 
 days_back: 10
@@ -20,6 +20,7 @@ provinces:
   - "Cà Mau"
   - "Long An"
   - "Thành phố Hồ Chí Minh"
+  - "Hồ Chí Minh"
 
 filters:
   price_min: 100000000
