@@ -131,11 +131,8 @@ class TenderScraper:
                 "  playwright install chromium"
             )
 
-        # Tự động chọn browser theo OS
-        # - Windows local: dùng Edge (đã cài sẵn)
-        # - Linux/GitHub Actions: dùng Chromium (Playwright tự cài)
         if is_linux() or is_github_actions():
-            channel = None  # Dùng Chromium mặc định
+            channel = None
             headless = True
             print("🐧 Linux mode - Chromium headless")
         else:
@@ -143,13 +140,7 @@ class TenderScraper:
             headless = False
             print("🪟 Windows mode - Edge visible")
 
-        print("🔄 Đang lấy token mới (30-60 giây)...")
-
-        URLS = [
-            f"{BASE_URL}/web/guest/home-search",
-            f"{BASE_URL}/",
-            f"{BASE_URL}/web/guest",
-        ]
+        print("🔄 Đang lấy token qua luồng Tìm kiếm nâng cao...")
 
         with sync_playwright() as p:
             launch_args = {
@@ -171,45 +162,101 @@ class TenderScraper:
             captured = {"token": None}
 
             def on_req(req):
-                if "token=" in req.url:
+                # Chỉ bắt token từ đúng request search API (tránh nhầm token khác nếu có)
+                if "search" in req.url and "token=" in req.url:
                     m = re.search(r'token=([A-Za-z0-9_\-]+)', req.url)
-                    if m and len(m.group(1)) > 100:
-                        if not captured["token"]:
-                            captured["token"] = m.group(1)
-                            print(f"  🎯 BẮT ĐƯỢC TOKEN!")
+                    if m and len(m.group(1)) > 100 and not captured["token"]:
+                        captured["token"] = m.group(1)
+                        print("  🎯 BẮT ĐƯỢC TOKEN!")
 
             page.on("request", on_req)
 
-            for idx, url in enumerate(URLS):
-                if captured["token"]:
-                    break
-                print(f"  📂 [{idx+1}/{len(URLS)}] Thử: {url}")
+            try:
+                page.goto(f"{BASE_URL}/web/guest/home",
+                           wait_until="domcontentloaded", timeout=60000)
+                page.wait_for_timeout(2000)
+
+                # Đóng banner thông báo nếu có (không phải lúc nào cũng xuất hiện)
                 try:
-                    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                    page.get_by_role("button", name="Đóng thông báo").click(timeout=3000)
+                except Exception:
+                    pass
+
+                # Đợi khu vực tìm kiếm thực sự xuất hiện trong DOM trước khi thao tác
+                try:
+                    page.wait_for_selector("a:has-text('Tìm kiếm nâng cao')", timeout=20000)
                 except Exception as e:
-                    print(f"     ⚠️ {e}")
-                    continue
-                for _ in range(15):
+                    print(f"  ⚠️ Không thấy link 'Tìm kiếm nâng cao' sau khi đợi: {e}")
+
+                try:
+                    page.screenshot(path="debug_before_click.png", full_page=True)
+                except Exception:
+                    pass
+
+                # Mở panel "Tìm kiếm nâng cao" — dùng role="link" để tránh khớp nhầm
+                # các phần tử ẩn (div gợi ý tìm kiếm) cũng chứa cùng đoạn văn bản
+                page.locator("a:has-text('Tìm kiếm nâng cao')").first.click(timeout=15000)
+                page.wait_for_timeout(1000)
+
+                # Chọn tỉnh theo config — dùng contains-match nên không cần biết
+                # tiền tố "Tỉnh"/"Thành phố" trên UI (vd config chỉ ghi "Đồng Tháp")
+                provinces = CONFIG.get("provinces", [])
+                if provinces:
+                    page.get_by_text("Tỉnh/ Thành phố").click()
+                    for prov in provinces:
+                        try:
+                            page.get_by_role("option").filter(has_text=prov).first.click(timeout=3000)
+                        except Exception as e:
+                            print(f"  ⚠️ Không chọn được tỉnh '{prov}': {e}")
+
+                # Tick lĩnh vực theo config (dùng lại INVEST_FIELDS đã có sẵn trong code)
+                for code in CONFIG["filters"].get("fields", []):
+                    label = INVEST_FIELDS.get(code, code)
+                    try:
+                        page.get_by_role("checkbox", name=label, exact=True).check(timeout=3000)
+                    except Exception as e:
+                        print(f"  ⚠️ Không tick được lĩnh vực '{label}': {e}")
+
+                # Điền khoảng giá
+                f = CONFIG["filters"]
+                try:
+                    page.get_by_role("spinbutton", name="Từ").fill(str(f["price_min"]))
+                    page.get_by_role("spinbutton", name="Đến").fill(str(f["price_max"]))
+                except Exception as e:
+                    print(f"  ⚠️ Không điền được khoảng giá: {e}")
+
+                # Tick "Trong nước" theo config
+                if f.get("domestic_only"):
+                    try:
+                        page.get_by_role("checkbox", name="Trong nước").check(timeout=3000)
+                    except Exception:
+                        pass
+
+                # Điền ô Bên mời thầu — chỉ lấy 5 từ khoá đầu để tránh input quá dài
+                investor_kw = f.get("investor_keywords", [])
+                if investor_kw:
+                    try:
+                        box = page.get_by_placeholder("Nhập tên/mã định danh của BMT")
+                        box.click()
+                        box.fill(", ".join(investor_kw[:5]))
+                    except Exception as e:
+                        print(f"  ⚠️ Không điền được ô BMT: {e}")
+
+                # Bấm nút Tìm kiếm cuối cùng — đây là lúc token được sinh ra
+                page.get_by_role("button", name="Tìm kiếm").click(timeout=10000)
+
+                # Đợi token xuất hiện, tối đa 20 giây
+                for _ in range(20):
                     if captured["token"]:
                         break
                     page.wait_for_timeout(1000)
 
-            if not captured["token"]:
-                print("  🔄 Thử trigger search...")
-                for sel in [
-                    'button:has-text("Tìm kiếm")',
-                    'button[type="submit"]',
-                    '.btn-search',
-                    'button.ant-btn-primary',
-                ]:
-                    if captured["token"]:
-                        break
-                    try:
-                        if page.locator(sel).count() > 0:
-                            page.locator(sel).first.click(timeout=3000)
-                            page.wait_for_timeout(5000)
-                    except Exception:
-                        continue
+            except Exception as e:
+                print(f"  ⚠️ Lỗi trong luồng lấy token: {e}")
+                try:
+                    page.screenshot(path="debug_error.png", full_page=True)
+                except Exception:
+                    pass
 
             for cookie in ctx.cookies():
                 self.session.cookies.set(
@@ -230,7 +277,9 @@ class TenderScraper:
     def search(self, keyword="", date_from=None, date_to=None,
                page=0, page_size=50):
         if not self.token:
-            self.refresh_token()
+            ok = self.refresh_token()
+            if not ok:
+                raise RuntimeError("Không lấy được token sau khi thử luồng tìm kiếm nâng cao - dừng quét")
 
         days_back = CONFIG.get("days_back", 1)
         if date_from is None:
@@ -268,7 +317,9 @@ class TenderScraper:
             return r.json()
         except requests.HTTPError as e:
             if e.response.status_code in (401, 403):
-                self.refresh_token()
+                ok = self.refresh_token()
+                if not ok:
+                    raise RuntimeError("Token hết hạn và không lấy lại được - dừng quét")
                 r = self.session.post(url, json=payload, timeout=30, verify=False)
                 r.raise_for_status()
                 return r.json()
