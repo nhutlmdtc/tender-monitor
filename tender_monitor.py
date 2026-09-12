@@ -665,7 +665,7 @@ def save(conn, t, passed, reason):
 # 📊 GOOGLE SHEET UPLOAD (4 tabs)
 # ============================================================
 
-def upload_to_gsheet():
+def upload_to_gsheet(newly_discovered_notify_nos=None):
     gs_config = CONFIG["google_sheet"]
     spreadsheet_id = gs_config["spreadsheet_id"]
     sheet_name = gs_config.get("sheet_name", "Gói thầu")
@@ -724,7 +724,7 @@ def upload_to_gsheet():
         setup_config_tab(sh)
 
         # 📧 Track gói mới để Apps Script gửi email thông báo
-        track_new_packages_for_email(sh, rows)
+        track_new_packages_for_email(sh, rows, newly_discovered_notify_nos)
 
         sheet_url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
         print(f"✅ Đã upload {len(rows)} gói")
@@ -738,12 +738,18 @@ def upload_to_gsheet():
         return False
 
 
-def track_new_packages_for_email(sh, all_rows):
+def track_new_packages_for_email(sh, all_rows, newly_discovered_notify_nos=None):
     """Ghi các gói mới vào Tab '📧 Email Queue' để Apps Script gửi email.
 
     Logic:
-    - Đọc Tab Queue hiện tại để biết notify_no nào đã được ghi
-    - Chỉ ghi gói chưa từng có trong Queue (= gói mới)
+    - Chỉ xét các gói THỰC SỰ mới xuất hiện trong lần quét này
+      (newly_discovered_notify_nos — tính từ việc DB chưa từng thấy notify_no
+      đó trước khi lưu lần này). Việc 1 gói CŨ mới lần đầu đạt điều kiện lọc
+      (do đổi filter, hoặc refilter lại toàn bộ DB) KHÔNG được tính là "mới"
+      — tránh gửi nhầm email cho gói đã tồn tại từ trước, kể cả khi gói đó
+      chưa từng có trong Email Queue.
+    - Trong số các gói thực sự mới đó, bỏ qua thêm nếu đã có trong Queue
+      (phòng hờ trùng lặp) hoặc đã hết hạn nộp.
     - Set sent_status = "pending" → Apps Script sẽ pick up và gửi
     """
     import gspread
@@ -780,13 +786,20 @@ def track_new_packages_for_email(sh, all_rows):
                 if row and row[0]:
                     existing_notify_nos.add(row[0].strip())
 
-        # Bước 3: Tìm gói MỚI (chưa có trong Queue)
+        # Bước 3: Tìm gói MỚI thực sự (chỉ trong newly_discovered_notify_nos)
         new_rows_for_queue = []
         today = datetime.now().date()
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
         for row in all_rows:
             notify_no = row[0]
+
+            # 🆕 Chỉ xét gói thực sự mới phát hiện trong lần quét này.
+            # newly_discovered_notify_nos=None nghĩa là không giới hạn (dùng khi
+            # gọi hàm này độc lập ngoài run(), không nên xảy ra trong luồng chính).
+            if newly_discovered_notify_nos is not None and notify_no not in newly_discovered_notify_nos:
+                continue
+
             if notify_no in existing_notify_nos:
                 continue  # Đã có trong Queue, skip
 
@@ -799,6 +812,14 @@ def track_new_packages_for_email(sh, all_rows):
                     days_left = (close_date_obj - today).days
                 except Exception:
                     pass
+
+            # 🛑 Chặn gửi email cho gói đã hết hạn nộp — dù gói này "mới" với
+            # Queue (chưa từng gửi trước đây), nếu hạn nộp đã qua so với hôm
+            # nay thì không còn giá trị thông báo. Trường hợp này xảy ra khi
+            # gói cũ trong DB mới lần đầu đạt điều kiện lọc (đổi filter, hoặc
+            # refilter lại toàn bộ DB) dù thực tế đã hết hạn từ lâu.
+            if days_left != "" and days_left < 0:
+                continue
 
             # Convert giá thành tỷ đồng cho dễ đọc
             price_b = (row[3] or 0) / 1_000_000_000
@@ -1864,6 +1885,7 @@ def run():
     conn = init_db()
     scraper = TenderScraper()
     stats = {"scanned": 0, "new": 0, "passed": 0, "filtered": 0}
+    newly_discovered = set()  # 🆕 notify_no của các gói THỰC SỰ mới xuất hiện trong lần quét này
 
     try:
         for t in scraper.search_all(keyword=""):
@@ -1878,6 +1900,7 @@ def run():
 
             if passed and not already_seen:
                 stats["passed"] += 1
+                newly_discovered.add(t["notify_no"])
                 short = t['bid_name'][:55] + ("..." if len(t['bid_name']) > 55 else "")
                 price_b = t['bid_price'] / 1_000_000_000
                 print(f"  ✅ {t['notify_no']} | {price_b:.2f}B | {t['invest_field']:8s} | {t['prov_name'][:15]:15s} | {short}")
@@ -1924,7 +1947,7 @@ def run():
 
     if CONFIG["google_sheet"].get("auto_upload"):
         print()
-        upload_to_gsheet()
+        upload_to_gsheet(newly_discovered)
 
     conn.close()
 
