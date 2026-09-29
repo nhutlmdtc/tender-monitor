@@ -3,7 +3,7 @@
 # Auto-generated from Google Sheet - 2026-09-12T14:32:15.954Z
 # ============================================================
 
-days_back: 1
+days_back: 2
 
 provinces:
   - "Vĩnh Long"
@@ -12,7 +12,6 @@ provinces:
   - "Thành phố Cần Thơ"
   - "Tây Ninh"
   - "Đồng Nai"
-  - "DONG THAP"
   - "Bình Phước"
   - "Cà Mau"
   - "Thành phố Hồ Chí Minh"
@@ -54,6 +53,7 @@ filters:
     - "củng cố"
     - "Reuse"
     - "Net2"
+    - "Viễn thông"
 
   keywords_exclude:
     - "thuốc"
@@ -83,7 +83,7 @@ filters:
     - "TỔNG CÔNG TY MẠNG LƯỚI VIETTEL - CHI NHÁNH TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
     - "Viễn thông Cà Mau"
     - "Viễn Thông Long An"
-    - "Điện lực Đồng Tháp"
+    - "Công ty Điện lực Đồng Tháp"
 
   investor_keywords:
     - "Viễn thông"
@@ -94,7 +94,7 @@ filters:
     - "Trung tâm phát triển quỹ đất"
     - "TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
     - "TỔNG CÔNG TY MẠNG LƯỚI VIETTEL - CHI NHÁNH TẬP ĐOÀN CÔNG NGHIỆP - VIỄN THÔNG QUÂN ĐỘI"
-    - "Điện lực"
+    - "Công ty Điện lực"
 
 google_sheet:
   spreadsheet_id: "1SRSR-KxwkRO7cfGd9AgQlHIUtwfHnBNNpemh36VNTKU"
