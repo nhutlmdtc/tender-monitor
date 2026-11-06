@@ -1181,7 +1181,7 @@ def setup_conditional_formatting(sh, ws):
                     "booleanRule": {
                         "condition": {
                             "type": "CUSTOM_FORMULA",
-                            "values": [{"userEnteredValue": "=AND(ISNUMBER($M2),$M2>=0,$M2<3)"}]
+                            "values": [{"userEnteredValue": "AND(ISNUMBER($M2),$M2>=0,$M2<3)"}]
                         },
                         "format": {
                             "backgroundColor": {"red": 1.0, "green": 0.85, "blue": 0.85}
@@ -1203,7 +1203,7 @@ def setup_conditional_formatting(sh, ws):
                     "booleanRule": {
                         "condition": {
                             "type": "CUSTOM_FORMULA",
-                            "values": [{"userEnteredValue": "=AND(ISNUMBER($M2),$M2>=3,$M2<=7)"}]
+                            "values": [{"userEnteredValue": "AND(ISNUMBER($M2),$M2>=3,$M2<=7)"}]
                         },
                         "format": {
                             "backgroundColor": {"red": 1.0, "green": 0.95, "blue": 0.8}
@@ -1225,7 +1225,7 @@ def setup_conditional_formatting(sh, ws):
                     "booleanRule": {
                         "condition": {
                             "type": "CUSTOM_FORMULA",
-                            "values": [{"userEnteredValue": "=AND(ISNUMBER($M2),$M2<0)"}]
+                            "values": [{"userEnteredValue": "AND(ISNUMBER($M2),$M2<0)"}]
                         },
                         "format": {
                             "backgroundColor": {"red": 0.9, "green": 0.9, "blue": 0.9},
@@ -1248,7 +1248,7 @@ def setup_conditional_formatting(sh, ws):
                     "booleanRule": {
                         "condition": {
                             "type": "CUSTOM_FORMULA",
-                            "values": [{"userEnteredValue": '=$K2="Đã trúng"'}]
+                            "values": [{"userEnteredValue": '$K2="Đã trúng"'}]
                         },
                         "format": {
                             "backgroundColor": {"red": 0.85, "green": 0.95, "blue": 0.85}
@@ -1270,7 +1270,7 @@ def setup_conditional_formatting(sh, ws):
                     "booleanRule": {
                         "condition": {
                             "type": "CUSTOM_FORMULA",
-                            "values": [{"userEnteredValue": '=OR($K2="Bỏ qua",$K2="Trượt")'}]
+                            "values": [{"userEnteredValue": 'OR($K2="Bỏ qua",$K2="Trượt")'}]
                         },
                         "format": {
                             "backgroundColor": {"red": 0.93, "green": 0.93, "blue": 0.93},
