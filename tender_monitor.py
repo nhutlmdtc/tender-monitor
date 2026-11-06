@@ -6,6 +6,7 @@ Tương thích cả Windows (Edge) và Linux (Chromium - GitHub Actions)
 import os
 import sys
 import re
+import ssl
 import json
 import sqlite3
 import platform
@@ -68,6 +69,21 @@ INVEST_FIELDS = {
 
 
 # ============================================================
+# 🔐 SSL ADAPTER (fix DH_KEY_TOO_SMALL của gov.vn)
+# ============================================================
+
+class LegacySSLAdapter(requests.adapters.HTTPAdapter):
+    """Relaxes the TLS security level so the handshake accepts the
+    small DH key muasamcong.mof.gov.vn offers. Certificate verification
+    stays on since the host's certificate itself is valid."""
+    def init_poolmanager(self, *args, **kwargs):
+        ctx = ssl.create_default_context()
+        ctx.set_ciphers("DEFAULT@SECLEVEL=1")
+        kwargs["ssl_context"] = ctx
+        return super().init_poolmanager(*args, **kwargs)
+
+
+# ============================================================
 # 🌐 SCRAPER
 # ============================================================
 
@@ -99,6 +115,7 @@ def is_github_actions() -> bool:
 class TenderScraper:
     def __init__(self):
         self.session = requests.Session()
+        self.session.mount("https://", LegacySSLAdapter())
         self.session.headers.update(DEFAULT_HEADERS)
         self.token = os.getenv("MANUAL_TOKEN", "")
         if self.token:
