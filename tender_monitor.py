@@ -312,7 +312,7 @@ class TenderScraper:
         url = f"{BASE_URL}{API_PATH}?token={self.token}"
 
         try:
-            r = self.session.post(url, json=payload, timeout=30, verify=False)
+            r = self.session.post(url, json=payload, timeout=30)
             r.raise_for_status()
             return r.json()
         except requests.HTTPError as e:
@@ -320,7 +320,7 @@ class TenderScraper:
                 ok = self.refresh_token()
                 if not ok:
                     raise RuntimeError("Token hết hạn và không lấy lại được - dừng quét")
-                r = self.session.post(url, json=payload, timeout=30, verify=False)
+                r = self.session.post(url, json=payload, timeout=30)
                 r.raise_for_status()
                 return r.json()
             raise
