@@ -1,5 +1,5 @@
 """
-TENDER MONITOR - Tự động quét gói thầu từ muasamcong.mpi.gov.vn
+TENDER MONITOR - Tự động quét gói thầu từ muasamcong.mof.gov.vn
 Tương thích cả Windows (Edge) và Linux (Chromium - GitHub Actions)
 Đọc cấu hình từ config.yaml
 """
@@ -87,7 +87,7 @@ class LegacySSLAdapter(requests.adapters.HTTPAdapter):
 # 🌐 SCRAPER
 # ============================================================
 
-BASE_URL = "https://muasamcong.mpi.gov.vn"
+BASE_URL = "https://muasamcong.mof.gov.vn"
 SEARCH_PAGE = f"{BASE_URL}/web/guest/home-search"
 API_PATH = "/o/egp-portal-contractor-selection-v2/services/smart/search"
 
@@ -261,7 +261,7 @@ class TenderScraper:
             for cookie in ctx.cookies():
                 self.session.cookies.set(
                     cookie["name"], cookie["value"],
-                    domain=cookie.get("domain", ".muasamcong.mpi.gov.vn")
+                    domain=cookie.get("domain", ".muasamcong.mof.gov.vn")
                 )
 
             browser.close()
